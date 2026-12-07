@@ -21,7 +21,7 @@ _T = {
         "Comme sur secteur", "Igual à tomada", "Как от сети", "Wie am Netz", "AC電源使用時と同じ"),
     "The battery limits are used when the charger is unplugged.": (
         "Şarj kablosu çıkarıldığında pil için ayarlanan limitler kullanılır.",
-        "拔下充电器后将使用电池限制。",
+        "拔下充电器后，电池限制功能将启动。",
         "चार्जर हटाने पर बैटरी की सीमाएँ लागू होती हैं।",
         "Los límites de batería se usan al desconectar el cargador.",
         "تُستخدم حدود البطارية عند فصل الشاحن.",
@@ -30,7 +30,7 @@ _T = {
         "При отключении зарядного устройства применяются лимиты для батареи.",
         "Beim Abziehen des Ladegeräts werden die Akkulimits verwendet.",
         "充電器を外すとバッテリー用の制限が適用されます。"),
-    "Per-key colors": ("Tuş tuş renk", "逐键颜色", "हर कुंजी का रंग", "Colores por tecla", "ألوان كل مفتاح", "Couleurs par touche", "Cores por tecla", "Цвета отдельных клавиш", "Farben pro Taste", "キーごとの色"),
+    "Per-key colors": ("Tuş tuş renk", "单键RGB", "हर कुंजी का रंग", "Colores por tecla", "ألوان كل مفتاح", "Couleurs par touche", "Cores por tecla", "Цвета отдельных клавиш", "Farben pro Taste", "キーごとの色"),
     "Color…": ("Renk…", "颜色…", "रंग…", "Color…", "اللون…", "Couleur…", "Cor…", "Цвет…", "Farbe…", "色…"),
     "All keys": ("Tüm tuşları seç", "所有按键", "सभी कुंजियाँ", "Todas las teclas", "كل المفاتيح", "Toutes les touches", "Todas as teclas", "Все клавиши", "Alle Tasten", "すべてのキー"),
     "Clear selection": ("Seçimi temizle", "清除选择", "चयन हटाएँ", "Borrar selección", "مسح التحديد", "Effacer la sélection", "Limpar seleção", "Снять выделение", "Auswahl aufheben", "選択を解除"),
@@ -302,7 +302,7 @@ _T = {
     "Smart": ("Smart", "Smart", "Smart", "Smart", "Smart", "Smart", "Smart", "Smart", "Smart", "Smart"),
     "cardwire decides per app: the dGPU stays off until an app is allowed in cardwire": (
         "cardwire her uygulama için karar verir: cardwire'da bir uygulamaya izin verilene kadar dGPU kapalı kalır",
-        "cardwire 按应用决定：在 cardwire 中允许应用之前，独显保持关闭",
+        "cardwire 按应用单独控制：只有在 cardwire 中授权应用之后，独显才会开启",
         "cardwire हर ऐप के लिए तय करता है: cardwire में किसी ऐप को अनुमति मिलने तक dGPU बंद रहता है",
         "cardwire decide por aplicación: la dGPU permanece apagada hasta que se permita una aplicación en cardwire",
         "يقرر cardwire لكل تطبيق: تبقى dGPU مطفأة حتى يُسمح لتطبيق في cardwire",
@@ -336,7 +336,7 @@ _T = {
         "Объект дискретного GPU cardwire не найден", "cardwire-dGPU-Objekt nicht gefunden",
         "cardwire の dGPU オブジェクトが見つかりません"),
     "cardwire did not apply the requested policy": (
-        "cardwire istenen politikayı uygulamadı", "cardwire 未应用请求的策略", "cardwire ने अनुरोधित नीति लागू नहीं की",
+        "cardwire istenen politikayı uygulamadı", "cardwire 未能应用请求的策略", "cardwire ने अनुरोधित नीति लागू नहीं की",
         "cardwire no aplicó la política solicitada", "لم تطبق cardwire السياسة المطلوبة",
         "cardwire n'a pas appliqué la politique demandée", "cardwire não aplicou a política solicitada",
         "cardwire не применил запрошенную политику", "cardwire hat die angeforderte Richtlinie nicht angewendet",
@@ -430,7 +430,7 @@ _T = {
         "Целевая температура CPU", "CPU-Zieltemperatur", "CPU目標温度"),
     "Lowers the CPU power limits toward the target; short bursts can still overshoot by a few degrees, since the firmware sets a floor on the limits.": (
         "Hedefe doğru CPU güç limitlerini düşürür; firmware limitlere bir taban koyduğundan ani yüklerde birkaç derece aşım olabilir.",
-        "朝目标降低 CPU 功率限制；由于固件为限制设定了下限，突发负载仍可能超出几度。",
+        "降低 CPU 功率限制以接近目标温度；由于固件设定了限制下限，突发负载仍可能导致温度超出几度。",
         "लक्ष्य की ओर CPU पावर लिमिट घटाता है; फ़र्मवेयर लिमिट की निचली सीमा तय करता है, इसलिए अचानक लोड में कुछ डिग्री अधिक हो सकता है।",
         "Reduce los límites de potencia de la CPU hacia el objetivo; como el firmware fija un mínimo, las cargas breves aún pueden superarlo unos grados.",
         "يخفض حدود طاقة المعالج نحو الهدف؛ ولأن البرنامج الثابت يضع حدًا أدنى، قد تتجاوزه الأحمال القصيرة ببضع درجات.",
@@ -916,7 +916,7 @@ _T = {
                     "Performance", "Desempenho", "Производительность", "Leistung", "パフォーマンス"),
     "Default leaves the governor to the driver. Power saver lets the clock drop when it can and keeps the CPU Boost preference in effect. Performance holds every core at its highest clock; CPU Boost is then only on or off.": (
         "Varsayılan governor'ı sürücüye bırakır. Güç tasarrufu saat hızının düşmesine izin verir ve CPU Boost tercihi geçerli kalır. Performans tüm çekirdekleri en yüksek saat hızında tutar; CPU Boost o zaman yalnız açık ya da kapalı olur.",
-        "默认把调节器交给驱动。节能允许时钟在可能时降低，CPU 睿频偏好继续生效。性能让所有核心保持最高时钟；此时 CPU 睿频只能开或关。",
+        "默认将调速器交由驱动程序管理。节能模式允许在必要时降低时钟频率，并保持 CPU 睿频偏好生效。性能模式使所有核心保持最高频率；此时 CPU 睿频仅能开启或关闭",
         "डिफ़ॉल्ट गवर्नर को ड्राइवर पर छोड़ता है। पावर सेवर क्लॉक को जब संभव हो घटने देता है और CPU बूस्ट वरीयता लागू रहती है। प्रदर्शन हर कोर को सबसे ऊँची क्लॉक पर रखता है; तब CPU बूस्ट केवल चालू या बंद होता है।",
         "Predeterminado deja el gobernador al driver de la CPU. Ahorro de energía deja bajar el reloj cuando es posible y mantiene vigente la preferencia de CPU Boost. Rendimiento mantiene todos los núcleos en su reloj máximo; CPU Boost queda entonces solo en activado o desactivado.",
         "الافتراضي يترك الحاكم للمشغّل. توفير الطاقة يسمح بانخفاض التردد عند الإمكان ويبقى تفضيل تعزيز CPU ساريًا. الأداء يبقي كل الأنوية على أعلى تردد؛ عندها يكون تعزيز CPU مفعّلًا أو معطّلًا فقط.",
