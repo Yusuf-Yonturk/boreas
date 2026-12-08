@@ -241,22 +241,24 @@ def _write(packets) -> None:
         os.close(fd)
 
 
-def apply(mode: str, color: tuple[int, int, int], color2=None, speed: str = "normal") -> None:
+def apply(mode: str, color: tuple[int, int, int], color2=None, speed: str = "normal", keep: bool = True) -> None:
+    """keep=False shows the effect without storing it in the keyboard (a game profile comes and goes)."""
     if find_device() is None and tuf_available():
         if mode not in modes_for(TUF):
             raise ValueError(f"this keyboard has no {mode} effect")
-        hw.write(TUF_RGB, tuf_line(mode, color, speed))
+        hw.write(TUF_RGB, tuf_line(mode, color, speed, keep))
         return
-    _write((message(mode, color, color2, speed), MSG_SET, MSG_APPLY))
+    _write((message(mode, color, color2, speed), MSG_SET, *((MSG_APPLY,) if keep else ())))
 
 
-def apply_zones(colors) -> None:
+def apply_zones(colors, keep: bool = True) -> None:
     """A static color for each keyboard zone, left to right."""
     if len(colors) != ZONE_COUNT:
         raise ValueError(f"{ZONE_COUNT} zone colors expected, got {len(colors)}")
     if find_device() is None and tuf_available():
         raise ValueError("this keyboard has no zones")
-    _write((*(message("static", tuple(c), zone=i + 1) for i, c in enumerate(colors)), MSG_SET, MSG_APPLY))
+    _write((*(message("static", tuple(c), zone=i + 1) for i, c in enumerate(colors)), MSG_SET,
+            *((MSG_APPLY,) if keep else ())))
 
 
 def direct_packets(colors: dict, layout: str, fill=None) -> list[bytes]:

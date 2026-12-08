@@ -238,6 +238,9 @@ def sanitize_settings(data: dict) -> None:
     sanitize_keyboard_profiles(data)
 
 
+AURA_FIELDS = ("mode", "color", "color2", "speed", "zones", "keys")
+
+
 def sanitize_aura(data: dict) -> None:
     a = data["aura"]
     # isinstance first: a list or object is not hashable and cannot be looked up in the tables
@@ -253,6 +256,8 @@ def sanitize_aura(data: dict) -> None:
         colors = a.get("keys")
         a["keys"] = {k: list(c) for k, c in colors.items() if k in known and _color(c)} \
             if isinstance(colors, dict) else {}
+    # Only the checked fields are kept: anything else would be stored and sent back with every status.
+    data["aura"] = {key: a[key] for key in AURA_FIELDS if key in a}
 
 
 DEFAULT = {

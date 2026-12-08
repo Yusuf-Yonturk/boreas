@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from enum import Enum
 
 PROC = "/proc"
 SCAN_SECONDS = 0.5
+SCAN_TIMEOUT = 2.0  # how long a caller waits for one scan; SCAN_SECONDS cannot interrupt a single read
 
 
 class ScanResult(Enum):
@@ -102,6 +104,48 @@ def scan(matches: list[str]) -> str | None | ScanResult:
     return next((match for match in matches if match in found), None)
 
 
+class Bounded:
+    """Runs a procfs scan on a worker thread and waits for it only so long.
+
+    /proc/PID/cmdline is read from the memory of that process. A process can keep its
+    arguments in a mapping whose pages never arrive (a FUSE file that does not answer), and
+    the read then never returns. The caller gets INCOMPLETE instead of hanging with it, and
+    no second worker is started while one is still stuck."""
+
+    def __init__(self, scan, timeout: float = SCAN_TIMEOUT):
+        self._scan = scan
+        self._timeout = timeout
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    @property
+    def stuck(self) -> bool:
+        """A scan that outlived its caller is still waiting on a read."""
+        return self._thread is not None and self._thread.is_alive()
+
+    def __call__(self, *args):
+        result = []
+
+        def run():
+            try:
+                result.append((self._scan(*args), None))
+            except Exception as e:  # raised again in the caller, where it is logged
+                result.append((None, e))
+
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return INCOMPLETE
+            self._thread = threading.Thread(target=run, daemon=True, name="boreas-game-scan")
+            self._thread.start()
+            self._thread.join(self._timeout)
+        if not result:
+            return INCOMPLETE
+        value, error = result[0]
+        if error is not None:
+            raise error
+        return value
+
+
 def running_candidates() -> list[str]:
     candidates = set()
     for pid_dir in _pid_dirs():
@@ -116,3 +160,8 @@ def running_candidates() -> list[str]:
         if name:
             candidates.add(name)
     return sorted(candidates)[:300]
+
+
+# The lambdas look the functions up at call time, like any other caller of this module.
+scan_bounded = Bounded(lambda matches: scan(matches))
+candidates_bounded = Bounded(lambda: running_candidates())

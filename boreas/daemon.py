@@ -670,7 +670,8 @@ class Daemon:
             ("charge_limit", lambda v: hw.set_charge_limit(v)),
             ("kbd_brightness", lambda v: hw.set_kbd_brightness(v)),
             ("overdrive", lambda v: hw.set_attr("panel_overdrive", v)),
-            ("aura", self.apply_aura),
+            # a game profile shown at this moment stays out of the keyboard's storage (see apply_aura)
+            ("aura", lambda a: self.apply_aura(a, keep=not self.game_lighting_shown())),
         ]
         for key, fn in steps:
             value = (self.effective_aura() if key == "aura" else
@@ -730,8 +731,12 @@ class Daemon:
         self.aura_direct = True
         self.aura_fan_shown = fan_color
 
-    def apply_aura(self, a: dict, *, follow_fallback=None) -> None:
-        """Apply the requested effect now, refreshing any cached colors."""
+    def apply_aura(self, a: dict, *, follow_fallback=None, keep: bool = True) -> None:
+        """Apply the requested effect now, refreshing any cached colors.
+
+        keep=False does not store the effect in the keyboard: game lighting changes whenever a
+        process appears or exits, which any user can cause, so it must not wear the keyboard's
+        storage. Direct per-key colors and the follow modes are never stored anyway."""
         self.aura_shown = None
         self.aura_fan_shown = None
         mode = a["mode"]
@@ -752,10 +757,10 @@ class Daemon:
 
         self.aura_direct = False
         if mode == aura.ZONES:
-            aura.apply_zones(a["zones"])
+            aura.apply_zones(a["zones"], keep=keep)
         else:
             aura.apply(mode, tuple(a["color"]), tuple(a["color2"]) if a.get("color2") else None,
-                       a.get("speed", "normal"))
+                       a.get("speed", "normal"), keep=keep)
 
     def follow_aura(self, a: dict | None = None, *, fallback=None) -> None:
         """Refresh changing base colors and the Fan key on the effective lighting."""
@@ -803,6 +808,10 @@ class Daemon:
                 return value
         return self.game_override[1] if self.game_active and self.game_override else self.cfg["kbd_brightness"]
 
+    def game_lighting_shown(self) -> bool:
+        """The keyboard shows a game profile, not the user's own lighting."""
+        return bool(self.game_active and not self.game_active.get("overridden"))
+
     def override_game_lighting(self) -> None:
         """Explicit lighting edits win until this game exits, including after resume."""
         if self.game_active:
@@ -835,7 +844,8 @@ class Daemon:
         self.apply_game_lighting(lighting, brightness)
 
     def apply_game_lighting(self, lighting: dict | None, brightness: int | None) -> None:
-        for value, apply in ((lighting, self.apply_aura), (brightness, hw.set_kbd_brightness)):
+        for value, apply in ((lighting, lambda a: self.apply_aura(a, keep=False)),
+                             (brightness, hw.set_kbd_brightness)):
             if value is not None:
                 try:
                     apply(value)
@@ -844,6 +854,7 @@ class Daemon:
 
     def watch(self) -> None:
         next_game_scan = 0.0
+        game_scan_stuck = False
         while True:
             try:
                 self.settle_sleep(POLL_SECONDS)
@@ -861,7 +872,13 @@ class Daemon:
                 now = time.monotonic()
                 if bindings and now >= next_game_scan:
                     next_game_scan = now + GAME_POLL_SECONDS
-                    found = games.scan([b["match"] for b in bindings])
+                    # bounded: one process can make its /proc entry block the read for ever
+                    found = games.scan_bounded([b["match"] for b in bindings])
+                    stuck = games.scan_bounded.stuck is True
+                    if stuck != game_scan_stuck:
+                        game_scan_stuck = stuck
+                        log("game scan: a process entry does not answer, game profiles wait for it" if stuck
+                            else "game scan: answering again")
                     with self.lock:
                         # A socket command may have removed/rebound a game during the scan.
                         if bindings == self.cfg["game_profiles"]:
@@ -1178,7 +1195,8 @@ class Daemon:
         if cmd == "wait_key":
             return self.wait_key(req.get("since", 0), req.get("timeout", KEY_WAIT_MAX))
         if cmd == "processes":
-            return {"processes": games.running_candidates()}
+            found = games.candidates_bounded()
+            return {"processes": [] if found is games.INCOMPLETE else found}
         with self.lock:
             if cmd in ("set_kbd", "set_aura") and "profile" in req and req["profile"] != c["kbd_profile_active"]:
                 raise ValueError("The keyboard profile changed")
@@ -1302,7 +1320,7 @@ class Daemon:
                 c["fan_led"] = value
                 try:
                     if a and a["mode"] in aura.FAN_LED_MODES and aura.has_fan_key(aura.layout_for(self.aura_kind())):
-                        self.apply_aura(a, follow_fallback=self.aura_shown)
+                        self.apply_aura(a, follow_fallback=self.aura_shown, keep=not self.game_lighting_shown())
                 except (OSError, ValueError, KeyError):
                     c["fan_led"] = previous
                     raise
