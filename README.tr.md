@@ -38,6 +38,9 @@ Kurulum asusd, supergfxd ve power-profiles-daemon'ı maskeler. Boreas ve asusctl
 
 Arch ya da CachyOS'ta Boreas'ı [paket olarak da kurabilirsiniz](docs/install.md#arch-and-cachyos-package).
 
+Fedora Atomic gibi salt okunur bir sistemde kurulum Boreas'ı `/usr/local` altına koyar.
+`sudo ./install.sh --prefix DIR` ile başka bir yer seçebilirsiniz. Oraya yalnız root yazabilmelidir. Güncellemeler seçtiğiniz yerde kalır.
+
 Boreas'ı kaldırmak için `sudo ./uninstall.sh` çalıştırın. Ayarlarınız `/etc/boreas` içinde kalır.
 
 Tüm gereksinimler, diller ve yazı tipleri [docs/install.md](docs/install.md) dosyasında.
@@ -58,9 +61,17 @@ Tüm gereksinimler, diller ve yazı tipleri [docs/install.md](docs/install.md) d
 - CPU sıcaklığını, GPU modunu ya da pili izleyen klavye rengi.
 - Pil şarj limiti.
 - Yenileme hızı ve panel overdrive. Yenileme hızı için KDE gerekir.
-- 11 dil, açık ve koyu tema, uygulama içinden güncelleme.
+- 11 dil, Açık ve Koyu'ya ek 60 tema, uygulama içinden güncelleme.
 
 Tam tablo ve henüz olmayanların listesi [docs/features.md](docs/features.md) dosyasında.
+
+## Temalar
+
+![Boreas penceresi 60 temasıyla, yan yana](docs/themes-wall.tr.jpg)
+
+Boreas'ta Açık ve Koyu'ya ek 60 tema var: koyu, açık ve renkli temalar.
+Bunların 26'sı pencerenin arkasına bir manzara çizer; örneğin bir çam ormanı, bir buzul ya da synthwave gün batımı.
+Başlıktaki tema düğmesine tıklayıp **Daha fazla tema…** seçeneğinden birini seçin. Boreas seçiminizi saklar.
 
 ## Denenen donanım
 
@@ -90,17 +101,17 @@ boreasctl cpufloor 45    # hedef SPL'yi hiçbir zaman 45 W altına çekmez
 
 Fan eğrileri, güç limitleri, CPU Boost, güç profili ve klavye efektleri pencereden ayarlanır.
 
-Pencere sistemin temasını izler. Başlıktaki düğme otomatik, açık ve koyu arasında geçer.
+Pencere sistemin temasını izler. Başlıktaki tema düğmesi Otomatik, Açık ve Koyu arasında geçer; **Daha fazla tema…** kalanları açar.
 
 Pencereyi başka ayarlarla da açabilirsiniz:
 
 ```bash
-BOREAS_THEME=dark boreas   # koyu tema
+BOREAS_THEME=dark boreas   # koyu tema; bir temanın kimliği de olur, örneğin tokyo-night
 BOREAS_SCALE=1 boreas      # pencere boyutu, varsayılan 0.78
 BOREAS_LANG=ja boreas      # dil
 ```
 
-`BOREAS_THEME` yalnız başlıktaki düğme Otomatik'teyken çalışır.
+`BOREAS_THEME` yalnız tema düğmesi Otomatik'teyken çalışır.
 
 Sağ üstteki **Fanlar ve güç** düğmesi fan eğrilerini, güç limitlerini ve pil ayarlarını açar. Geri dönmek için yine basın.
 
@@ -127,6 +138,7 @@ Aynı anda başka bir güç ayarlama servisi çalıştırmayın.
 
 Desteklenen AMD Ryzen dizüstülerinde tavanı CPU'nun kendi denetleyicisi (SMU) tutabilir. Bunun için Boreas'ın kendi `boreas_smu` çekirdek modülü kullanılır.
 Modül varsayılan olarak açıktır ve henüz yenidir. `dkms` ve çekirdeğinizin başlık dosyaları gerekir.
+Salt okunur bir sistemde kurulum modülü derlemez. `packaging/fedora/` içinde modül için bir akmods tarifi var.
 BIOS'ta `\_SB.AM00` kilidi gerekir; Ryzen 4000 ve 5000 mobil işlemciler bunun dışındadır. Aşağıdaki kontrol bunu gösterir.
 Modül yoksa ya da hata verirse Boreas yazılımsal hedefi kullanır.
 Oyunda, sessiz bir modda düşük bir tavan işlemci hızını epey düşürebilir. Bkz. [docs/cpu-smu.md](docs/cpu-smu.md).
