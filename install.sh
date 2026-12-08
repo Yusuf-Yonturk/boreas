@@ -1,5 +1,7 @@
 #!/bin/sh
 # Install: sudo ./install.sh      For packaging: DESTDIR=... ./install.sh --files-only
+# Use --prefix DIR to choose an installation prefix. Updates reuse the existing prefix.
+# A fresh install on a read-only system defaults to /usr/local.
 # A package also sets BOREAS_PACKAGED=<name> to switch the in-app update off:
 # the package manager updates Boreas.
 set -e
@@ -7,6 +9,46 @@ set -e
 umask 022
 D="${DESTDIR:-}"
 SRC="$(cd "$(dirname "$0")" && pwd)"
+
+normalise_prefix() (
+    LC_ALL=C
+    case "$1" in /*) ;; *) return 1 ;; esac
+    case "$1/" in *[!A-Za-z0-9._/-]*|*/../*) return 1 ;; esac
+    # Resolve empty and dot components so aliases of /usr use the default layout.
+    rest=$1
+    prefix=""
+    while [ -n "$rest" ]; do
+        rest=${rest#/}
+        component=${rest%%/*}
+        rest=${rest#"$component"}
+        case "$component" in ''|.) ;; *) prefix=$prefix/$component ;; esac
+    done
+    [ -n "$prefix" ] || return 1
+    printf '%s\n' "$prefix"
+)
+
+usage() {
+    echo "Usage: $0 [--files-only] [--prefix DIR | --prefix=DIR]" >&2
+    exit 2
+}
+
+requested=""
+files_only=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --files-only) files_only=1; shift; continue ;;
+        --prefix) [ "$#" -ge 2 ] || usage; arg=$2; shift ;;
+        --prefix=*) arg=${1#*=} ;;
+        *) usage ;;
+    esac
+    requested=$(normalise_prefix "$arg") || usage
+    shift
+done
+if [ -n "$files_only" ]; then
+    set -- --files-only
+else
+    set --
+fi
 
 # Fail before modifying files when root is required.
 if [ -z "$D" ] && [ "$(id -u)" != 0 ]; then
@@ -17,18 +59,101 @@ fi
 # would take files the package owns and clear the mark that keeps the in-app update off.
 # Only a package build (--files-only into DESTDIR) may replace it.
 # DESTDIR=/ is this machine too, so only the slashes are left out of the check.
+# (A function since --prefix: the place is chosen first. Its lines are kept as they were, unindented.)
+check_usr_packaged() {
 if [ -f "$D/usr/lib/boreas/packaged" ] && { [ "$1" != "--files-only" ] || [ -z "$(printf %s "$D" | tr -d /)" ]; }; then
     echo "Boreas is installed as a package ($(cat "$D/usr/lib/boreas/packaged")). Update it with your" \
         "package manager, or remove the package before installing from source." >&2
     exit 1
 fi
+}
 # DESTDIR stages files for a package. Without --files-only the steps after the copy (language
 # file, masking, service restart) would run against this machine while the files went elsewhere.
 if [ -n "$D" ] && [ "$1" != "--files-only" ]; then
+    check_usr_packaged "$@"
     echo "DESTDIR is for packaging and needs --files-only: DESTDIR=... ./install.sh --files-only" >&2
     exit 1
 fi
 
+# Where Boreas goes. /usr unless: --prefix names a place, a copy is already installed elsewhere (it
+# is updated where it is; /etc/boreas/prefix records a place other than /usr), or this is a
+# read-only system such as Fedora Atomic, found by what it is: /run/ostree-booted exists or /usr
+# cannot be written. A package build (DESTDIR) never looks at the build machine for that.
+RECORD=/etc/boreas/prefix
+readonly_system=""
+if [ -z "$D" ] && { [ -e "${BOREAS_OSTREE_MARK:-/run/ostree-booted}" ] || { [ -d /usr/ ] && ! [ -w /usr/ ]; }; }; then
+    readonly_system=1
+fi
+
+existing=""
+recorded=""
+if [ -f "$D$RECORD" ] && value=$(cat "$D$RECORD") &&
+    recorded=$(normalise_prefix "$value") && [ -d "$D$recorded/lib/boreas/boreas" ]; then
+    existing=$recorded
+fi
+if [ -d "$D/usr/lib/boreas/boreas" ]; then
+    if [ -n "$existing" ] && [ "$existing" != /usr ]; then
+        echo "Boreas is installed under both /usr and $existing. Remove one copy with uninstall.sh before installing." >&2
+        exit 1
+    fi
+    existing=/usr
+elif [ -z "$existing" ] && [ -d "$D/usr/local/lib/boreas/boreas" ]; then
+    local_prefix=/usr/local/
+    existing=${local_prefix%/}
+fi
+
+prefix_reason=""
+if [ -n "$requested" ]; then
+    if [ -n "$existing" ] && [ "$requested" != "$existing" ]; then
+        echo "Boreas is already installed under $existing. Remove it first with sudo ./uninstall.sh," \
+            "or run the installer without --prefix to update it where it is." >&2
+        exit 1
+    fi
+    PREFIX=$requested
+elif [ -n "$existing" ]; then
+    PREFIX=$existing
+    if [ "$existing" = "$recorded" ]; then
+        prefix_reason="the recorded installation prefix"
+    fi
+elif [ -n "$readonly_system" ]; then
+# (at the line start: the tests point this line at their own folder)
+PREFIX=/usr/local
+    prefix_reason="the system is read-only"
+else
+    PREFIX=/usr
+fi
+check_usr_packaged "$@"
+# Root runs the programs under the prefix at every start and after every sleep, so a prefix that
+# anyone but root can change hands root to them. The same rule as the in-app update: the prefix,
+# the folders Boreas uses in it and every folder above them belong to root, and only root can
+# write to them. A package build (DESTDIR) is not this machine and is not checked.
+if [ -z "$D" ] && [ "$PREFIX" != /usr ]; then
+    for folder in "$PREFIX/bin" "$PREFIX/lib/boreas"; do
+        path=$(realpath -m "$folder")
+        while :; do
+            if [ -e "$path" ]; then
+                owner_mode=$(stat -L -c '%u %a' "$path")
+                case "${owner_mode%% *}:${owner_mode#* }" in
+                    0:*[2367]|0:*[2367]?|[!0]*)
+                        echo "$path can be changed by a user other than root, so Boreas is not installed under $PREFIX:" \
+                            "the service would run programs from there as root." \
+                            "Choose a prefix only root can write to, such as /usr/local or /opt/boreas." >&2
+                        exit 1 ;;
+                esac
+            fi
+            case "$path" in /) break ;; esac
+            path=$(dirname "$path")
+        done
+    done
+fi
+if [ -n "$readonly_system" ] && [ "$PREFIX" = /usr ]; then
+    echo "/usr is read-only on this system; use a writable prefix after removing any existing /usr copy with uninstall.sh." >&2
+    exit 1
+fi
+
+# The default install under /usr: these lines are kept exactly as they were before --prefix existed
+# (unindented on purpose), so nothing moves for an existing install or a package build.
+if [ "$PREFIX" = /usr ]; then
 # The version being replaced, read before its files go (empty on a fresh install): boreas-setup
 # takes over the masks of a version that kept no record of them, before anything is replaced,
 # so a run stopped halfway and started again does not lose them.
@@ -78,6 +203,70 @@ if [ -z "$(printf %s "$D" | tr -d /)" ]; then
         echo "/etc/boreas/preserved-gpu-engines is no longer used; the folder was kept."
     fi
 fi
+else
+    # Another prefix: a default install is staged in a private folder, the paths inside the staged
+    # files are rewritten to the prefix, and the result is copied into place. The unit files go to
+    # /etc/systemd/system. systemd-sleep(8) reads hooks only from /usr/lib/systemd/system-sleep, so
+    # boreas-resume.service takes the place of the sleep hook.
+    if [ -f "$D$PREFIX/lib/boreas/packaged" ] && { [ "$1" != "--files-only" ] || [ -z "$(printf %s "$D" | tr -d /)" ]; }; then
+        echo "Boreas is installed as a package ($(cat "$D$PREFIX/lib/boreas/packaged")). Update it with your" \
+            "package manager, or remove the package before installing from source." >&2
+        exit 1
+    fi
+    if [ -n "$prefix_reason" ]; then
+        echo "Installing Boreas under $PREFIX ($prefix_reason)."
+    fi
+    previous=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$D$PREFIX/lib/boreas/boreas/__init__.py" 2>/dev/null || true)
+    if [ -z "$D" ]; then
+        BOREAS_INSTALLED_SETUP="${BOREAS_INSTALLED_SETUP:-$PREFIX/bin/boreas-setup}" \
+            sh "$SRC/data/boreas-setup" adopt --previous="$previous"
+    fi
+    (
+        # On this machine the staging folder is in /tmp, not in TMPDIR: a TMPDIR that came in from
+        # a user's environment is a folder that user can swap under root. A package build keeps TMPDIR.
+        if [ -z "$D" ]; then
+            stage=$(mktemp -d /tmp/boreas-install.XXXXXX)
+        else
+            stage=$(mktemp -d)
+        fi
+        trap 'rm -rf "$stage"' 0
+        trap 'exit 1' HUP INT TERM
+        if [ "$1" = "--files-only" ]; then
+            export BOREAS_PACKAGED="${BOREAS_PACKAGED:-}"
+        else
+            unset BOREAS_PACKAGED
+        fi
+        DESTDIR="$stage" sh "$0" --files-only
+
+        install -m644 "$SRC/data/boreas-resume.service" "$stage/boreas-resume.service"
+        find "$stage" -type f -exec sed -i \
+            -e "s|/usr[/]bin/boreas|$PREFIX/bin/boreas|g" \
+            -e "s|/usr[/]lib/boreas|$PREFIX/lib/boreas|g" {} +
+
+        stage_usr="$stage/usr"
+        dest="$D$PREFIX"
+        install -d "$dest/bin" "$dest/lib/boreas"
+        install -m755 "$stage_usr"/bin/boreas* "$dest/bin/"
+        rm -rf "$dest/lib/boreas/boreas"
+        rm -f "$dest/lib/boreas/packaged"
+        cp -Rp "$stage_usr/lib/boreas/boreas" "$dest/lib/boreas/"
+        install -m755 "$stage_usr/lib/boreas/boreas-update" "$dest/lib/boreas/"
+        if [ -f "$stage_usr/lib/boreas/packaged" ]; then
+            install -m644 "$stage_usr/lib/boreas/packaged" "$dest/lib/boreas/"
+        fi
+        for path in applications/boreas.desktop doc/boreas/THIRD_PARTY_NOTICES.md \
+            icons/hicolor/scalable/apps/boreas.svg icons/hicolor/16x16/apps/boreas.svg \
+            icons/hicolor/22x22/apps/boreas.svg icons/hicolor/24x24/apps/boreas.svg; do
+            install -Dm644 "$stage_usr/share/$path" "$dest/share/$path"
+        done
+
+        UNITDIR=/etc/systemd/system
+        install -Dm644 "$stage_usr/lib/systemd/system/boreasd.service" "$D$UNITDIR/boreasd.service"
+        install -Dm644 "$stage/boreas-resume.service" "$D$UNITDIR/boreas-resume.service"
+        printf '%s\n' "$PREFIX" > "$stage/prefix"
+        install -Dm644 "$stage/prefix" "$D$RECORD"
+    )
+fi
 
 [ "$1" = "--files-only" ] && exit 0
 
@@ -120,6 +309,10 @@ echo "Language: $lang (each user can change it from the globe button in the wind
 
 # The install command for a missing package: $1 is its name on Arch/CachyOS, $2 on Fedora
 pkg_hint() {
+    if [ -n "$readonly_system" ] && command -v rpm-ostree >/dev/null 2>&1; then
+        echo "Fedora Atomic: rpm-ostree install $2, then reboot"
+        return
+    fi
     if command -v dnf >/dev/null 2>&1; then
         echo "Fedora: sudo dnf install $2"
     else
@@ -192,6 +385,9 @@ if systemctl is-active --quiet boreasd.service 2>/dev/null; then
     was_running="--was-running"
 fi
 systemctl stop boreasd.service 2>/dev/null || true
+if [ -n "$readonly_system" ] && [ -z "$smu_foreign" ]; then
+    echo "CPU temperature ceiling: boreas_smu is not built on a read-only system (DKMS does not fit an image-based system); the software temperature target is used. packaging/fedora has an akmod spec for the module."
+else
 # from $SRC: python -m puts the current directory first on sys.path, so a boreas/ folder where the
 # installer was started cannot stand in for these sources. A failure keeps the saved choice and the
 # install goes on, so boreasd is started again below.
@@ -226,7 +422,7 @@ if [ -f /etc/boreas/smu ]; then
     else
         install -d "/usr/src/$SMU_PKG-$SMU_VER"
         install -m644 "$SRC/smu/boreas_smu.c" "$SRC/smu/Makefile" "$SRC/smu/dkms.conf" "/usr/src/$SMU_PKG-$SMU_VER/"
-        if smu_log=$(mktemp 2>/dev/null); then
+        if smu_log=$(mktemp /tmp/boreas-smu.XXXXXX 2>/dev/null); then
             trap 'rm -f "$smu_log"' 0
         else
             smu_log=/dev/null
@@ -296,8 +492,15 @@ if [ -f /etc/boreas/smu ]; then
 else
     smu_off
 fi
+fi
 
 # hand the hardware to Boreas: masks asusd / supergfxd / power-profiles-daemon (undo: uninstall.sh)
 # and starts boreasd, unless the user switched Boreas off with boreas-setup disable
+if [ "$PREFIX" = /usr ]; then
 /usr/bin/boreas-setup enable --keep-off $was_running
+else
+    systemctl enable boreas-resume.service ||
+        echo "Warning: could not enable boreas-resume.service" >&2
+    "$PREFIX/bin/boreas-setup" enable --keep-off $was_running
+fi
 echo "Installed. UI: boreas   CLI: boreasctl status"

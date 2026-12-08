@@ -1,0 +1,16 @@
+[Unit]
+Description=Boreas: reapply settings after sleep
+# The sleep targets activate after resume because they are ordered after the systemd-suspend services.
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/boreasctl reapply
+# It only talks to the service over /run/boreas.sock: nothing in a home folder or the shared
+# /tmp, and no way to gain privileges it does not start with (the same as boreasd.service).
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

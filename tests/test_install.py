@@ -1,10 +1,12 @@
 """Installer staging, live cleanup, packaging and service behavior without host changes."""
 import json
+import glob
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -234,6 +236,7 @@ class InstallTestCase(unittest.TestCase):
 
     def env(self, **extra):
         env = dict(os.environ, DESTDIR=str(self.stage))
+        env['BOREAS_OSTREE_MARK'] = str(Path(self.tmp.name) / 'no-ostree-mark')
         env.update(extra)
         return env
 
@@ -271,6 +274,222 @@ class InstallBehaviorTests(InstallTestCase):
         self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
 
 
+class PrefixInstallTests(InstallTestCase):
+    def run_stage(self, *args, script=None, **extra):
+        return subprocess.run(['/bin/sh', str(script or REPO / 'install.sh'), '--files-only', *args],
+                              env=self.env(**{'BOREAS_PACKAGED': '', **extra}),
+                              capture_output=True, text=True)
+
+    def snapshot(self, root=None):
+        root = root if root is not None else self.stage
+        tree = {}
+        for path in root.rglob('*'):
+            mode = path.lstat().st_mode
+            contents = None
+            if stat.S_ISREG(mode):
+                contents = path.read_bytes()
+            elif stat.S_ISLNK(mode):
+                contents = os.readlink(path)
+            tree[path.relative_to(root).as_posix()] = (mode, contents)
+        return tree
+
+    def test_default_tree_matches_the_manifest(self):
+        result = self.run_stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        python_paths = (
+            'boreas/__init__.py', 'boreas/aura.py', 'boreas/client.py', 'boreas/config.py',
+            'boreas/daemon.py', 'boreas/fans.py', 'boreas/games.py', 'boreas/gpu.py',
+            'boreas/gpu_cardwire.py', 'boreas/gpu_engine.py', 'boreas/hw.py', 'boreas/i18n.py',
+            'boreas/keylayout.py', 'boreas/keys.py', 'boreas/ryzen.py', 'boreas/setup.py',
+            'boreas/thermal.py', 'boreas/translations.py', 'boreas/update.py',
+            'boreas/gui/__init__.py', 'boreas/gui/app.py', 'boreas/gui/common.py',
+            'boreas/gui/fans.py', 'boreas/gui/keys.py', 'boreas/gui/lighting.py',
+            'boreas/gui/profile.py', 'boreas/gui/scenes.py', 'boreas/gui/screen.py',
+            'boreas/gui/theme_picker.py', 'boreas/gui/themes.py', 'boreas/gui/widgets.py',
+        )
+        python_sources = {source.relative_to(REPO).as_posix(): source
+                          for pattern in ('boreas/*.py', 'boreas/gui/*.py') for source in REPO.glob(pattern)}
+        self.assertEqual(set(python_paths), set(python_sources))
+        manifest = {
+            'usr/bin/boreas': (0o755, REPO / 'data/bin/boreas'),
+            'usr/bin/boreasd': (0o755, REPO / 'data/bin/boreasd'),
+            'usr/bin/boreasctl': (0o755, REPO / 'data/bin/boreasctl'),
+            'usr/bin/boreas-setup': (0o755, REPO / 'data/boreas-setup'),
+            'usr/lib/boreas/boreas-update': (0o755, REPO / 'data/boreas-update'),
+            'usr/lib/systemd/system/boreasd.service': (0o644, REPO / 'data/boreasd.service'),
+            'usr/lib/systemd/system-sleep/boreas': (0o755, REPO / 'data/boreas.sleep'),
+            'usr/share/applications/boreas.desktop': (0o644, REPO / 'data/boreas.desktop'),
+            'usr/share/icons/hicolor/scalable/apps/boreas.svg': (0o644, REPO / 'data/boreas.svg'),
+            'usr/share/icons/hicolor/16x16/apps/boreas.svg': (0o644, REPO / 'data/boreas-small.svg'),
+            'usr/share/icons/hicolor/22x22/apps/boreas.svg': (0o644, REPO / 'data/boreas-small.svg'),
+            'usr/share/icons/hicolor/24x24/apps/boreas.svg': (0o644, REPO / 'data/boreas-small.svg'),
+            'usr/share/doc/boreas/THIRD_PARTY_NOTICES.md': (0o644, REPO / 'THIRD_PARTY_NOTICES.md'),
+        }
+        manifest.update({f'usr/lib/boreas/{path}': (0o644, python_sources[path]) for path in python_paths})
+        actual = {path: entry for path, entry in self.snapshot().items() if not stat.S_ISDIR(entry[0])}
+        expected = {path: (stat.S_IFREG | mode, source.read_bytes())
+                    for path, (mode, source) in manifest.items()}
+        self.assertEqual(actual, expected)
+        self.assertFalse((self.stage / 'etc').exists())
+
+    def test_default_tree_is_identical_to_the_previous_installer(self):
+        baseline = 'c37578beb4f63c80e149d8dd137150344e32b4a2'
+        git = shutil.which('git')
+        if not git:
+            self.skipTest('git is unavailable for the installer baseline comparison')
+        previous = subprocess.run([git, '-C', str(REPO), 'show', f'{baseline}:install.sh'],
+                                  capture_output=True)
+        if previous.returncode:
+            self.skipTest(f'Installer baseline {baseline} is unavailable: {previous.stderr.decode().strip()}')
+        source = Path(self.tmp.name) / 'baseline-source'
+        source.mkdir()
+        for folder in ('boreas', 'data', 'smu'):
+            shutil.copytree(REPO / folder, source / folder, ignore=shutil.ignore_patterns('__pycache__'))
+        shutil.copy(REPO / 'THIRD_PARTY_NOTICES.md', source)
+        script = source / 'install.sh'
+        script.write_bytes(previous.stdout)
+        for packaged in ('', 'aur'):
+            with self.subTest(packaged=packaged):
+                previous_stage = Path(self.tmp.name) / f'previous-{packaged}'
+                current_stage = Path(self.tmp.name) / f'current-{packaged}'
+                old = self.run_stage(script=script, DESTDIR=str(previous_stage), BOREAS_PACKAGED=packaged)
+                new = self.run_stage(DESTDIR=str(current_stage), BOREAS_PACKAGED=packaged)
+                self.assertEqual(old.returncode, 0, old.stderr)
+                self.assertEqual(new.returncode, 0, new.stderr)
+                self.assertEqual(self.snapshot(previous_stage), self.snapshot(current_stage))
+
+    def test_prefix_stage_puts_everything_under_the_prefix(self):
+        result = self.run_stage('--prefix', '/usr/local')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        units = self.stage / 'etc/systemd/system'
+        prefix = self.stage / 'usr/local'
+        special_files = {'etc/systemd/system/boreasd.service', 'etc/systemd/system/boreas-resume.service',
+                         'etc/boreas/prefix'}
+        layout = self.snapshot()
+        self.assertEqual({path for path, (mode, _) in layout.items()
+                          if not path.startswith('usr/local/') and not stat.S_ISDIR(mode)}, special_files)
+        allowed_dirs = {parent.as_posix() for path in special_files for parent in Path(path).parents}
+        allowed_paths = special_files | allowed_dirs | {'usr', 'usr/local'}
+        self.assertTrue(all(path.startswith('usr/local/') or path in allowed_paths for path in layout))
+        for path, (mode, contents) in layout.items():
+            with self.subTest(path=path):
+                if stat.S_ISREG(mode):
+                    self.assertNotRegex(contents, rb'/usr/(bin|lib)/boreas')
+        self.assertIn('ExecStart=/usr/local/bin/boreasd', (units / 'boreasd.service').read_text())
+        self.assertIn('/usr/local/bin/boreasctl reapply', (units / 'boreas-resume.service').read_text())
+        for launcher in ('boreas', 'boreasd', 'boreasctl'):
+            installed = (prefix / 'bin' / launcher).read_text()
+            self.assertTrue(installed.startswith('#!/usr/bin/python3\n'))
+            self.assertIn('"/usr/local/lib/boreas"', installed)
+        self.assertIn('/usr/local/bin/boreas-setup', (prefix / 'bin/boreas-setup').read_text())
+        code = prefix / 'lib/boreas/boreas'
+        self.assertIn('SETUP = "/usr/local/bin/boreas-setup"', (code / 'setup.py').read_text())
+        update = (code / 'update.py').read_text()
+        self.assertIn('HELPER = "/usr/local/lib/boreas/boreas-update"', update)
+        self.assertIn('PYTHON = "/usr/bin/python3"', update)
+        self.assertEqual((self.stage / 'etc/boreas/prefix').read_text(), '/usr/local\n')
+        self.assertEqual(list(self.stage.rglob('system-sleep')), [])
+
+        opt_stage = Path(self.tmp.name) / 'opt-stage'
+        result = self.run_stage('--prefix=/opt/boreas', DESTDIR=str(opt_stage))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('ExecStart=/opt/boreas/bin/boreasd',
+                      (opt_stage / 'etc/systemd/system/boreasd.service').read_text())
+        self.assertIn('"/opt/boreas/lib/boreas"', (opt_stage / 'opt/boreas/bin/boreas').read_text())
+
+    def test_second_prefix_is_refused_with_nothing_written(self):
+        commands = Path(self.tmp.name) / 'bin'
+        commands.mkdir()
+        log = commands / 'calls'
+        for name in ('sh', 'systemctl'):
+            command = commands / name
+            command.write_text('#!/bin/sh\necho "$*" >> "$CALL_LOG"\nexit 97\n')
+            command.chmod(0o755)
+        for original, requested in (('/usr', '/usr/local'), ('/usr/local', '/usr')):
+            with self.subTest(original=original):
+                args = ('--prefix', original) if original != '/usr' else ()
+                result = self.run_stage(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                before = self.snapshot()
+                result = self.run_stage('--prefix', requested, PATH=f"{commands}:{os.environ['PATH']}",
+                                        CALL_LOG=str(log))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f'under {original}.', result.stderr)
+                self.assertIn('uninstall.sh', result.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(log.exists(), log.read_text() if log.exists() else '')
+                if original == '/usr':
+                    self.assertFalse((self.stage / 'usr/local').exists())
+                    self.assertFalse((self.stage / 'etc').exists())
+                shutil.rmtree(self.stage)
+
+    def test_update_reuses_the_recorded_prefix(self):
+        result = self.run_stage('--prefix', '/usr/local')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        code = self.stage / 'usr/local/lib/boreas/boreas'
+        stale = code / 'stale.py'
+        record = self.stage / 'etc/boreas/prefix'
+        for has_record in (True, False):
+            with self.subTest(has_record=has_record):
+                if not has_record:
+                    record.unlink()
+                stale.touch()
+                (code / 'setup.py').write_text('old setup\n')
+                result = self.run_stage()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(stale.exists())
+                self.assertIn('SETUP = "/usr/local/bin/boreas-setup"', (code / 'setup.py').read_text())
+                self.assertEqual(record.read_text(), '/usr/local\n')
+                self.assertFalse((self.stage / 'usr/bin').exists())
+                self.assertFalse((self.stage / 'usr/lib/boreas').exists())
+
+    def test_destdir_build_ignores_a_read_only_host(self):
+        mark = Path(self.tmp.name) / 'ostree-booted'
+        mark.touch()
+        unmarked = self.run_stage()
+        self.assertEqual(unmarked.returncode, 0, unmarked.stderr)
+        marked_stage = Path(self.tmp.name) / 'marked-stage'
+        marked = self.run_stage(BOREAS_OSTREE_MARK=str(mark), DESTDIR=str(marked_stage))
+        self.assertEqual(marked.returncode, 0, marked.stderr)
+        self.assertEqual({path.name for path in marked_stage.iterdir()}, {'usr'})
+        self.assertEqual(self.snapshot(), self.snapshot(marked_stage))
+
+    def test_bad_prefix_is_refused(self):
+        for args in (('--prefix', 'relative/dir'), ('--prefix', '/'), ('--prefix', '/opt/../usr'),
+                     ('--prefix', '/opt/my dir'), ('--prefix',), ('--prefix=',), ('--unknown',)):
+            with self.subTest(args=args):
+                result = self.run_stage(*args)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(self.stage.exists())
+
+    def test_normalised_usr_prefix_uses_the_default_layout(self):
+        result = self.run_stage('--prefix=//usr/./')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.stage / 'usr/lib/systemd/system-sleep/boreas').is_file())
+        self.assertFalse((self.stage / 'etc').exists())
+
+    def test_recorded_and_default_copies_are_refused_together(self):
+        result = self.run_stage('--prefix=/opt/boreas')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.stage / 'usr/lib/boreas/boreas').mkdir(parents=True)
+        before = self.snapshot()
+        result = self.run_stage()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('both /usr and /opt/boreas', result.stderr)
+        self.assertIn('uninstall.sh', result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_prefixed_package_mark_is_written_and_cleared_in_destdir(self):
+        mark = self.stage / 'opt/boreas/lib/boreas/packaged'
+        result = self.run_stage('--prefix=/opt/boreas/', BOREAS_PACKAGED='aur')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(mark.read_text(), 'aur\n')
+        self.assertEqual(stat.S_IMODE(mark.stat().st_mode), 0o644)
+        result = self.run_stage()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(mark.exists())
+
+
 class LiveInstallTests(InstallTestCase):
     """Run the live branch with filesystem paths redirected and system commands stubbed."""
 
@@ -299,6 +518,9 @@ class LiveInstallTests(InstallTestCase):
         self.log = Path(self.tmp.name) / 'calls'
         for name, body in (
                 ('id', 'echo "${TEST_UID:-0}"\n'),
+                # The fixture's folders belong to the test user: root's 755 unless a test says otherwise.
+                ('stat', 'for last; do :; done\n'
+                         'if [ "$last" = "${TEST_STAT_PATH:-}" ]; then echo "$TEST_STAT"; else echo "0 755"; fi\n'),
                 ('python3', 'exit 0\n'),
                 ('modprobe', 'echo "modprobe $*" >> "$CALL_LOG"\n'
                              'if [ "$1" = boreas_smu ]; then\n'
@@ -976,6 +1198,150 @@ fi
         self.assertIn('package (aur)', result.stderr)
         self.assertEqual(mark.read_text(), 'aur\n')
         self.assertFalse(self.log.exists())
+
+
+class LivePrefixInstallTests(LiveInstallTests):
+    def mark_read_only(self):
+        text = self.script.read_text()
+        prefix = shlex.quote(str(self.live / 'usr/local'))
+        text, count = re.subn(r'^PREFIX=.*/usr/local$', f'PREFIX={prefix}', text, flags=re.M)
+        self.assertEqual(count, 1)
+        self.script.write_text(text)
+        mark = Path(self.tmp.name) / 'ostree-booted'
+        mark.touch()
+        self.live_env['BOREAS_OSTREE_MARK'] = str(mark)
+        self.fake('python3', 'printf "python3 %s\\n" "$*" >> "$CALL_LOG"\n'
+                             'case "$*" in *PySide6*) exit 1 ;; esac\n')
+
+    def test_read_only_host_installs_under_usr_local_and_skips_dkms(self):
+        self.mark_read_only()
+        self.fake('rpm-ostree', 'exit 0\n')
+        setup = self.script.parent / 'data/boreas-setup'
+        with setup.open('a') as source:
+            source.write('printf "setup path %s\\n" "$0" >> "$CALL_LOG"\n')
+        result = self.run_live(BOREAS_PACKAGED='aur')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prefix = self.live / 'usr/local'
+        units = self.live / 'etc/systemd/system'
+        self.assertTrue((prefix / 'bin/boreasd').is_file())
+        self.assertFalse((prefix / 'lib/boreas/packaged').exists())
+        self.assertIn(f'ExecStart={prefix}/bin/boreasd', (units / 'boreasd.service').read_text())
+        self.assertIn(f'{prefix}/bin/boreasctl reapply', (units / 'boreas-resume.service').read_text())
+        self.assertEqual((self.live / 'etc/boreas/prefix').read_text(), f'{prefix}\n')
+        self.assertIn(f'Installing Boreas under {prefix} (the system is read-only).', result.stdout)
+        self.assertIn('not built on a read-only system', result.stdout)
+        self.assertIn('Fedora Atomic: rpm-ostree install python3-pyside6, then reboot', result.stdout)
+        calls = self.log.read_text().splitlines()
+        self.assertFalse(any(call.startswith('dkms ') for call in calls), calls)
+        self.assertNotIn('python3 -m boreas.ryzen install-choice', calls)
+        self.assertIn('systemctl enable boreas-resume.service', calls)
+        self.assertIn('setup enable --keep-off --was-running', calls)
+        self.assertEqual(calls[-1], f'setup path {prefix}/bin/boreas-setup')
+        self.assertFalse((self.live / 'usr/bin').exists())
+
+    def test_read_only_host_uses_a_foreign_smu_module(self):
+        self.mark_read_only()
+        self.enable_smu()
+        module, _ = self.seed_foreign_smu()
+        result = self.run_live()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'installed by another package ({module})', result.stdout)
+        self.assertIn('python3 -m boreas.ryzen install-choice', self.log.read_text().splitlines())
+
+    def test_read_only_host_rejects_usr_before_service_changes(self):
+        self.mark_read_only()
+        result = self.run_live('--prefix', '/usr')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('/usr is read-only on this system', result.stderr)
+        self.assertFalse(self.live.exists())
+        self.assertFalse(self.log.exists())
+
+    def test_prefix_another_user_can_change_is_refused_with_nothing_written(self):
+        self.mark_read_only()
+        prefix = self.live / 'usr/local'
+        prefix.mkdir(parents=True)
+        for path, owner_mode in ((prefix, '1000 755'), (prefix, '0 775'), (prefix, '0 757'),
+                                 (prefix, '0 1777'), (self.live / 'usr', '1000 700'),
+                                 (Path(self.tmp.name), '0 2775')):
+            with self.subTest(path=path, owner_mode=owner_mode):
+                result = self.run_live(TEST_STAT_PATH=str(path), TEST_STAT=owner_mode)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f'{path} can be changed by a user other than root', result.stderr)
+                self.assertEqual(list(prefix.iterdir()), [])
+                self.assertFalse((self.live / 'etc').exists())
+                self.assertFalse(self.log.exists())
+        for owner_mode in ('0 755', '0 700', '0 1755'):
+            with self.subTest(owner_mode=owner_mode):
+                result = self.run_live(TEST_STAT_PATH=str(prefix), TEST_STAT=owner_mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_package_build_does_not_check_the_build_folder(self):
+        result = self.run_live('--files-only', '--prefix=/opt/boreas', DESTDIR=str(self.stage),
+                               TEST_STAT_PATH=str(self.stage / 'opt/boreas'), TEST_STAT='1000 777')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.stage / 'opt/boreas/bin/boreasd').is_file())
+
+    def test_live_install_stages_in_tmp_whatever_tmpdir_says(self):
+        self.mark_read_only()
+        result = self.run_live(TMPDIR=str(Path(self.tmp.name) / 'not-there'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.live / 'usr/local/bin/boreasd').is_file())
+        self.assertEqual(glob.glob('/tmp/boreas-install.*'), [])
+
+    def test_resume_unit_is_confined_like_the_daemon(self):
+        resume = (REPO / 'data/boreas-resume.service').read_text()
+        daemon = (REPO / 'data/boreasd.service').read_text()
+        for line in ('NoNewPrivileges=yes', 'ProtectHome=yes', 'PrivateTmp=yes'):
+            with self.subTest(line=line):
+                self.assertIn(line + '\n', daemon)
+                self.assertIn(line + '\n', resume)
+
+    def test_uninstall_removes_the_recorded_prefix_and_keeps_settings(self):
+        prefix = self.live / 'usr/local'
+        result = self.run_live('--prefix', str(prefix), '--files-only')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = self.live / 'etc/boreas'
+        record = settings / 'prefix'
+        self.assertEqual(record.read_text(), f'{prefix}\n')
+        config = settings / 'settings.conf'
+        config.write_text('saved settings\n')
+        units = self.live / 'etc/systemd/system'
+        installed = [path for path in prefix.rglob('*') if path.is_file()]
+        self.assertIn(prefix / 'bin/boreas', installed)
+        self.assertIn(prefix / 'share/applications/boreas.desktop', installed)
+        installed += [units / 'boreasd.service', units / 'boreas-resume.service', record,
+                      prefix / 'lib/boreas', prefix / 'share/doc/boreas']
+        self.assertTrue(all(path.exists() for path in installed))
+        self.log.unlink()
+        result = self.run_live(script=self.uninstall_script())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([path for path in installed if path.exists()], [])
+        self.assertEqual(config.read_text(), 'saved settings\n')
+        calls = self.log.read_text().splitlines()
+        self.assertLess(calls.index('setup disable --legacy'),
+                        calls.index('systemctl disable boreas-resume.service'))
+
+    def test_uninstall_without_a_prefix_record_keeps_the_daemon_override(self):
+        override = self.live / 'etc/systemd/system/boreasd.service'
+        override.parent.mkdir(parents=True)
+        override.write_text('admin override\n')
+        result = self.run_live(script=self.uninstall_script())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(override.read_text(), 'admin override\n')
+        self.assertNotIn('systemctl disable boreas-resume.service', self.log.read_text().splitlines())
+
+    def test_live_install_and_uninstall_refuse_a_packaged_prefix(self):
+        prefix = self.live / 'usr/local'
+        result = self.run_live('--prefix', str(prefix), '--files-only', BOREAS_PACKAGED='aur')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.log.unlink()
+        for script in (self.script, self.uninstall_script()):
+            with self.subTest(script=script.name):
+                result = self.run_live(script=script)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('package manager', result.stderr)
+                self.assertEqual((prefix / 'lib/boreas/packaged').read_text(), 'aur\n')
+                self.assertFalse(self.log.exists())
 
 
 class PackagingTests(InstallTestCase):
