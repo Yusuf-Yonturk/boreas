@@ -6,7 +6,10 @@ accepted. Every SMN access uses the kernel AMD API, node 0, under the BIOS
 `\_SB.AM00` ACPI mutex and a local mutex. Without that ACPI mutex, loading fails,
 except on Renoir/Lucienne/Cezanne, whose BIOS writes the mailbox without any
 lock: there the module uses the local mutex only.
-Acquiring it has a 500 ms timeout; each mailbox poll has a 200 ms timeout.
+The local mutex is taken first and the ACPI mutex second, so the 500 ms ACPI
+timeout counts only the time the BIOS holds it; the ready poll has a 200 ms
+timeout and the reply poll 5 s. Commands are at least 50 ms apart: a caller
+that comes sooner sleeps for the rest, before the ACPI mutex is taken.
 Initialization logs the initial response and queries the SMU version. Unloading
 only deregisters the device and does not change the ceiling.
 
@@ -44,7 +47,8 @@ An ioctl returning 0 fills `status` and `result` (SMU argument0). Check `status`
 Version decoding: `major = (result >> 16) & 0xff`,
 `minor = (result >> 8) & 0xff`, `patch = result & 0xff`.
 
-Transport errors are `EBUSY` (ACPI lock), `ETIMEDOUT` (mailbox poll), and `EIO`
+Transport errors are `EBUSY` (the BIOS held the ACPI lock for 500 ms; the
+mailbox was not touched and the call can be repeated), `ETIMEDOUT` (mailbox poll), and `EIO`
 (SMN access). Validation/access errors are `EINVAL`, `EPERM`, `ENOTTY` (unknown
 ioctl), and `EFAULT` (user copy). An errno after command submission does not
 prove that the SMU left the ceiling unchanged.

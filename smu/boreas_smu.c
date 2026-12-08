@@ -37,6 +37,12 @@
  */
 #define BOREAS_SMU_REPLY_TIMEOUT_MS 5000
 #define BOREAS_SMU_ACPI_TIMEOUT_MS 500
+/*
+ * Shortest time between two commands, whoever asks. The service re-writes the
+ * ceiling every 100 ms at most; anything faster only widens the window in which
+ * a BIOS without a mailbox lock can collide with us.
+ */
+#define BOREAS_SMU_MIN_INTERVAL_MS 50
 #define BOREAS_SMU_ACPI_PATH	"\\_SB.AM00"
 
 struct boreas_smu_req {
@@ -146,27 +152,43 @@ static const struct boreas_smu_group *boreas_smu_group;
 static acpi_handle boreas_smu_acpi_mutex;
 static DEFINE_MUTEX(boreas_smu_mutex);
 
+static ktime_t boreas_smu_next_cmd;
+
 static int boreas_smu_lock(void)
 {
 	acpi_status status;
+	s64 wait_us;
+
+	/*
+	 * Our own callers queue here first, so the ACPI timeout below measures the
+	 * BIOS alone: a second caller is never refused because the first one is
+	 * still waiting for its reply. The pacing sleep is also done before the
+	 * BIOS mutex is taken, not while holding it.
+	 */
+	mutex_lock(&boreas_smu_mutex);
+
+	wait_us = ktime_us_delta(boreas_smu_next_cmd, ktime_get());
+	if (wait_us > 0)
+		usleep_range(wait_us, wait_us + 500);
 
 	/* A018 uses this AML mutex for the same MP1 mailbox. */
 	if (boreas_smu_acpi_mutex) {
 		status = acpi_acquire_mutex(boreas_smu_acpi_mutex, NULL,
 					    BOREAS_SMU_ACPI_TIMEOUT_MS);
-		if (ACPI_FAILURE(status))
+		if (ACPI_FAILURE(status)) {
+			mutex_unlock(&boreas_smu_mutex);
 			return -EBUSY;
+		}
 	}
 
-	mutex_lock(&boreas_smu_mutex);
 	return 0;
 }
 
 static void boreas_smu_unlock(void)
 {
-	mutex_unlock(&boreas_smu_mutex);
 	if (boreas_smu_acpi_mutex)
 		acpi_release_mutex(boreas_smu_acpi_mutex, NULL);
+	mutex_unlock(&boreas_smu_mutex);
 }
 
 static bool boreas_smu_wedged;
@@ -235,6 +257,7 @@ static int boreas_smu_xfer(u32 command, u32 argument, u32 *status, u32 *result)
 	if (amd_smn_read(0, boreas_smu_group->argument0, result))
 		ret = -EIO;
 out:
+	boreas_smu_next_cmd = ktime_add_ms(ktime_get(), BOREAS_SMU_MIN_INTERVAL_MS);
 	boreas_smu_unlock();
 	return ret;
 }
