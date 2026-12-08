@@ -397,6 +397,24 @@ class PrefixInstallTests(InstallTestCase):
                       (opt_stage / 'etc/systemd/system/boreasd.service').read_text())
         self.assertIn('"/opt/boreas/lib/boreas"', (opt_stage / 'opt/boreas/bin/boreas').read_text())
 
+    def test_prefix_with_the_default_paths_in_its_name_is_written_once(self):
+        """/opt/usr/lib/boreas holds "/usr/lib/boreas": a path already rewritten must not be rewritten again."""
+        for prefix in ('/opt/usr/lib/boreas', '/opt/usr/bin/boreas'):
+            with self.subTest(prefix=prefix):
+                stage = Path(self.tmp.name) / prefix.rsplit('/', 2)[1]
+                result = self.run_stage(f'--prefix={prefix}', DESTDIR=str(stage))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                units = stage / 'etc/systemd/system'
+                root = stage / prefix[1:]
+                self.assertIn(f'ExecStart={prefix}/bin/boreasd\n', (units / 'boreasd.service').read_text())
+                self.assertIn(f'ExecStart=-{prefix}/bin/boreasctl reapply\n',
+                              (units / 'boreas-resume.service').read_text())
+                self.assertIn(f'"{prefix}/lib/boreas"', (root / 'bin/boreasd').read_text())
+                self.assertIn(f':-{prefix}/bin/boreas-setup}}', (root / 'bin/boreas-setup').read_text())
+                code = root / 'lib/boreas/boreas'
+                self.assertIn(f'SETUP = "{prefix}/bin/boreas-setup"', (code / 'setup.py').read_text())
+                self.assertIn(f'HELPER = "{prefix}/lib/boreas/boreas-update"', (code / 'update.py').read_text())
+
     def test_second_prefix_is_refused_with_nothing_written(self):
         commands = Path(self.tmp.name) / 'bin'
         commands.mkdir()

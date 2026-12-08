@@ -239,9 +239,13 @@ else
         DESTDIR="$stage" sh "$0" --files-only
 
         install -m644 "$SRC/data/boreas-resume.service" "$stage/boreas-resume.service"
+        # Through two marks: a prefix may itself hold one of these paths (/opt/usr/lib/boreas), and
+        # a path written by the first replacement must not be taken by the second.
         find "$stage" -type f -exec sed -i \
-            -e "s|/usr[/]bin/boreas|$PREFIX/bin/boreas|g" \
-            -e "s|/usr[/]lib/boreas|$PREFIX/lib/boreas|g" {} +
+            -e 's|/usr[/]bin/boreas|@BOREAS_BIN@|g' \
+            -e 's|/usr[/]lib/boreas|@BOREAS_LIB@|g' \
+            -e "s|@BOREAS_BIN@|$PREFIX/bin/boreas|g" \
+            -e "s|@BOREAS_LIB@|$PREFIX/lib/boreas|g" {} +
 
         stage_usr="$stage/usr"
         dest="$D$PREFIX"
