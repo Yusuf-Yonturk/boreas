@@ -14,7 +14,7 @@ os.environ.setdefault("BOREAS_SOCKET", os.path.join(tempfile.mkdtemp(prefix="bor
 os.environ["BOREAS_NO_UPDATE_CHECK"] = "1"  # the tests stay offline
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from PySide6.QtCore import QRect, QSettings, QThreadPool, QTimer, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QRect, QSettings, QThreadPool, QTimer, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QVBoxLayout, QWidget  # noqa: E402
 from PySide6.QtGui import QFont, QFontMetrics  # noqa: E402
@@ -32,6 +32,16 @@ i18n.set_language("tr")  # tested with the Turkish texts, which tests the transl
 
 qa = QApplication.instance() or QApplication(sys.argv)
 qa.setQuitOnLastWindowClosed(False)
+
+
+def tearDownModule():
+    """Delete the windows these tests opened: tens of thousands of widgets stay alive otherwise,
+    and every later setStyleSheet in the same process (the theme tests) restyles each of them."""
+    for window in qa.topLevelWidgets():
+        window.close()
+        window.deleteLater()
+    qa.sendPostedEvents(None, QEvent.DeferredDelete)
+    qa.processEvents()
 
 
 class TestWindow(CardwireIsolation):
@@ -777,6 +787,16 @@ class TestPanels(CardwireIsolation):
         self.assertEqual(w.title.text(), "Boreas")
         self.assertFalse(w.fans_btn.isChecked())
         self.assertEqual(w.stack.currentIndex(), 0)
+
+    def test_hidden_window_drops_the_kept_scenes(self):
+        from boreas.gui import scenes
+        self.addCleanup(scenes.forget)
+        w = self.w
+        w.show()
+        scenes.render("pine", 300, 400)
+        self.assertTrue(scenes._cache)
+        w.hide()
+        self.assertEqual(scenes._cache, {})
 
     def test_theme_button_cycles(self):
         from boreas.gui import common
@@ -2048,16 +2068,47 @@ class TestKeyboardProfiles(CardwireIsolation):
     def test_delete_selected_profile_directly_without_picker(self):
         self.select("7")
         with patch.object(G.QInputDialog, "getItem") as choose, \
-                patch.object(A.QMessageBox, "question", return_value=A.QMessageBox.Yes) as confirm:
+                patch.object(G, "confirm_plain", return_value=True) as confirm:
             self.editor.delete_action.trigger()
         choose.assert_not_called()
         confirm.assert_called_once_with(self.editor, i18n._("Delete"),
                                         i18n._("Delete keyboard profile {name}?").format(name="Gaming"))
         self.assertEqual(self.sent, [("kbd_profile_delete", {"id": "7"})])
 
+    def test_mode_name_from_the_service_is_never_markup(self):
+        name = "<img src=/tmp/f>"
+        self.w.status["modes"] = [{**m, "builtin": False, "name": name} if m["id"] == self.w.status["mode"] else m
+                                  for m in self.w.status["modes"]]
+        self.w.render()
+        self.assertEqual(self.w.mode_label.textFormat(), Qt.PlainText)
+        self.assertIn(name, self.w.mode_label.text())
+        tip = self.w.tray.toolTip()
+        self.assertTrue(tip.startswith("<qt>"))
+        self.assertIn("&lt;img src=/tmp/f&gt;", tip)
+        self.assertNotIn(name, tip)
+        self.assertEqual(A.plain_tip("R&B mode"), "R&B mode")       # nothing to escape: shown as written
+
+    def test_delete_confirmation_shows_the_profile_name_as_plain_text(self):
+        # the name comes from the service: markup in it must not be rendered (an <img> reads a local file)
+        self.w.status["kbd_profiles"] = [{"id": "1", "name": "<img src=/tmp/f>", "brightness": 2, "mode": "static"}]
+        self.w.render()
+        self.select("1")
+        shown = []
+
+        def answer(box):
+            shown.append((box.textFormat(), box.text()))
+            return G.QMessageBox.Yes
+
+        with patch.object(G.QMessageBox, "question") as rich, patch.object(G.QMessageBox, "exec", answer):
+            self.editor.delete_profile()
+        rich.assert_not_called()
+        self.assertEqual(shown, [(Qt.PlainText,
+                                  i18n._("Delete keyboard profile {name}?").format(name="<img src=/tmp/f>"))])
+        self.assertEqual(self.sent, [("kbd_profile_delete", {"id": "1"})])
+
     def test_no_profile_activation_clears_active_and_does_not_delete(self):
         self.w.kbd_profile.activated.emit(0)
-        with patch.object(A.QMessageBox, "question") as confirm:
+        with patch.object(G, "confirm_plain") as confirm:
             self.editor.delete_profile()
         self.assertEqual(self.sent, [("kbd_profile_apply", {"id": None, "hold": ("kbd_profile", None)})])
         confirm.assert_not_called()
@@ -2067,7 +2118,7 @@ class TestKeyboardProfiles(CardwireIsolation):
         for action in self.editor.profile_menu.actions():
             self.assertFalse(action.isEnabled())
         with patch.object(G.QInputDialog, "getText") as prompt, \
-                patch.object(A.QMessageBox, "question") as confirm:
+                patch.object(G, "confirm_plain") as confirm:
             self.editor.rename_profile()
             self.editor.duplicate_profile()
             self.editor.delete_profile()
@@ -2077,7 +2128,7 @@ class TestKeyboardProfiles(CardwireIsolation):
 
     def test_delete_confirmation_declined_sends_nothing(self):
         self.select("1")
-        with patch.object(A.QMessageBox, "question", return_value=A.QMessageBox.No) as confirm:
+        with patch.object(G, "confirm_plain", return_value=False) as confirm:
             self.editor.delete_profile()
         confirm.assert_called_once()
         self.assertEqual(self.sent, [])
@@ -2087,7 +2138,7 @@ class TestKeyboardProfiles(CardwireIsolation):
         self.w.render()
         self.assertFalse(self.editor.delete_action.isEnabled())
         with patch.object(G.QInputDialog, "getItem") as choose, \
-                patch.object(A.QMessageBox, "question") as confirm:
+                patch.object(G, "confirm_plain") as confirm:
             self.editor.delete_profile()
         choose.assert_not_called()
         confirm.assert_not_called()

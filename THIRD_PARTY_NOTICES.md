@@ -179,3 +179,10 @@ No tables or other files are included in this repository. Its decoded ACPI table
 ASUS laptops were searched for the `\_SB.AM00` mutex and the MP1 mailbox addresses on
 2026-11-22; the findings are summarised in `docs/cpu-smu.md` ("Which ASUS BIOSes carry
 the lock").
+
+## Colour palettes
+
+- [Nord](https://github.com/nordtheme/nord), [MIT](https://github.com/nordtheme/nord/blob/develop/license).
+- [Catppuccin](https://github.com/catppuccin/palette), [MIT](https://github.com/catppuccin/palette/blob/main/LICENSE).
+- [Gruvbox](https://github.com/morhetz/gruvbox), [MIT/X11](https://github.com/morhetz/gruvbox#license).
+- [Tokyo Night](https://github.com/tokyo-night/tokyo-night-vscode-theme), [MIT](https://github.com/tokyo-night/tokyo-night-vscode-theme/blob/master/LICENSE.txt).

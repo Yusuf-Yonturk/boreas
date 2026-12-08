@@ -635,6 +635,19 @@ _T = {
         "Auto (folgt dem System)", "自動（システムに従う）"),
     "Light": ("Açık", "浅色", "लाइट", "Claro", "فاتح", "Clair", "Claro", "Светлая", "Hell", "ライト"),
     "Dark": ("Koyu", "深色", "डार्क", "Oscuro", "داكن", "Sombre", "Escuro", "Тёмная", "Dunkel", "ダーク"),
+    "More themes...": (
+        "Daha fazla tema…", "更多主题…", "और थीम…", "Más temas…", "سمات أخرى…",
+        "Plus de thèmes…", "Mais temas…", "Другие темы…", "Weitere Designs…", "その他のテーマ…"),
+    "Themes": ("Temalar", "主题", "थीम", "Temas", "السمات", "Thèmes", "Temas", "Темы", "Designs", "テーマ"),
+    "Dark themes": (
+        "Koyu temalar", "深色主题", "गहरे रंग की थीम", "Temas oscuros", "سمات داكنة",
+        "Thèmes sombres", "Temas escuros", "Тёмные темы", "Dunkle Designs", "ダークテーマ"),
+    "Light themes": (
+        "Açık temalar", "浅色主题", "हल्के रंग की थीम", "Temas claros", "سمات فاتحة",
+        "Thèmes clairs", "Temas claros", "Светлые темы", "Helle Designs", "ライトテーマ"),
+    "Colorful themes": (
+        "Renkli temalar", "多彩主题", "रंगीन थीम", "Temas coloridos", "سمات ملوّنة",
+        "Thèmes colorés", "Temas coloridos", "Яркие темы", "Farbenfrohe Designs", "カラフルなテーマ"),
     "Reboot": ("Yeniden başlat", "重启", "रीस्टार्ट", "Reiniciar", "إعادة التشغيل", "Redémarrer", "Reiniciar",
                "Перезагрузка", "Neustart", "再起動"),
     "Switching to or from Ultimate changes the MUX switch and needs a reboot. Continue?": (

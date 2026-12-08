@@ -9,7 +9,8 @@ import sys
 import threading
 
 from PySide6.QtCore import QLibraryInfo, QObject, QPoint, QPointF, QSettings, QSignalBlocker, QSize, Qt, QTimer, QTranslator, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices, QFont, QFontMetrics, QIcon,
+                          QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QMenu, QMessageBox, QPushButton, QSizePolicy, QSlider, QStackedWidget,
@@ -23,6 +24,9 @@ from .common import ACCENT, MODE_COLORS, Hold, T, apply_theme, bus, run_async, u
 from .fans import FansWindow
 from .lighting import KBD_COLUMN_WIDTH, KBD_ROW_HEIGHT, KeyboardLighting, fixed_combo
 from .profile import ProfileEditor, profile_button, profile_name
+from .scenes import SceneDialog, forget as forget_scenes, paint_scene
+from .theme_picker import ThemePicker
+from .themes import THEMES
 from .widgets import (Segmented, Switch, ValueSlider, card, fan_icon, footer_bar, hint, hline, row,
                       scroll_page, theme_icon)
 
@@ -66,13 +70,16 @@ def gpu_users_summary(users: list[str]) -> tuple[str, str]:
         line = _("{n} processes are using the dGPU").format(n=len(apps))
     else:
         line = _("only system services hold the dGPU")
-    # Qt reads a tooltip as rich text only when it finds markup ("<"). Such a list is escaped and
-    # wrapped in <qt>, so a process name shows as written instead of acting as markup; any other
-    # list stays plain text, where "&" and quotes already show as written.
-    tip = ", ".join(users)
+    return line, plain_tip(", ".join(users))
+
+
+def plain_tip(tip: str) -> str:
+    """Qt reads a tooltip as rich text only when it finds markup ("<"). Such a text is escaped and
+    wrapped in <qt>, so a name shows as written instead of acting as markup; any other text stays
+    plain, where "&" and quotes already show as written."""
     if "<" in tip:
         tip = "<qt>" + html.escape(tip, quote=False) + "</qt>"
-    return line, tip
+    return tip
 
 
 def _wind_paths(simple: bool = False) -> list:
@@ -182,6 +189,7 @@ class MainWindow(QWidget, KeyboardLighting):
         self.status: dict = {}
         self.fans_window: FansWindow | None = None
         self.profile_editor: ProfileEditor | None = None
+        self.theme_picker: ThemePicker | None = None
         self.page = "main"
         self.last_ac = None
         self.busy = False
@@ -232,13 +240,14 @@ class MainWindow(QWidget, KeyboardLighting):
         self.fans_btn.setIconSize(QSize(u(18), u(18)))
         self.fans_btn.clicked.connect(self.open_fans)
         self.fans_btn.toggled.connect(lambda _: self._fan_icon())
-        # Theme button: Auto → Light → Dark
         self.theme_btn = QPushButton()
         self.theme_btn.setObjectName("iconbtn")
         self.theme_btn.setCursor(Qt.PointingHandCursor)
         self.theme_btn.setFixedSize(uv(38), uv(38))
         self.theme_btn.setIconSize(QSize(u(18), u(18)))
-        self.theme_btn.clicked.connect(self.cycle_theme)
+        self.theme_menu = self._build_theme_menu()
+        self.theme_btn.clicked.connect(
+            lambda: self.theme_menu.popup(self.theme_btn.mapToGlobal(self.theme_btn.rect().bottomLeft())))
         # Language button: picked from a menu, the app restarts
         self.lang_btn = QPushButton()
         self.lang_btn.setObjectName("iconbtn")
@@ -317,6 +326,7 @@ class MainWindow(QWidget, KeyboardLighting):
         self.mode_group = self.mode_seg.group
         lay.addWidget(row(_("Mode"), self.mode_seg, height=SEG_ROW))
         self.mode_label = hint()
+        self.mode_label.setTextFormat(Qt.PlainText)   # a mode name comes from the service: never markup
         lay.addWidget(self.mode_label)
         cl.addWidget(card_)
 
@@ -339,9 +349,7 @@ class MainWindow(QWidget, KeyboardLighting):
         self.gpu_backend_row = row(_("GPU engine"), self.gpu_backend_seg, height=SEG_ROW)
         lay.addWidget(self.gpu_backend_row)
         # cardwire is the user's to install; without it the engine row above stays hidden
-        self.gpu_cardwire_hint = hint(
-            _("Eco without a reboot: install cardwire.")
-            + f' <a href="{CARDWIRE_HELP_URL}" style="color:#2F7CF6;">' + _("How to install") + "</a>")
+        self.gpu_cardwire_hint = hint()
         self.gpu_cardwire_hint.setTextFormat(Qt.RichText)
         self.gpu_cardwire_hint.setOpenExternalLinks(True)
         self.gpu_cardwire_hint.hide()
@@ -569,7 +577,7 @@ class MainWindow(QWidget, KeyboardLighting):
     def _render_notice(self, daemon_notice: str):
         msgs = [m for m in (self.error, self.status_error, daemon_notice) if m]
         parts = [html.escape(tr_msg(m)) for m in msgs]
-        link = f"color:{T['blue']}"
+        link = f"color:{T['link']}"
         if msgs:
             parts[-1] += f"  <a href='dismiss' style='{link}'>{html.escape(_('dismiss'))}</a>"
         self.notice.setVisible(bool(parts))
@@ -579,7 +587,7 @@ class MainWindow(QWidget, KeyboardLighting):
 
     def _render_update(self):
         """Two lines right of the title: "Boreas X is available" / "Update · Release notes · Hide"."""
-        link = f"color:{T['blue']}; text-decoration:none"
+        link = f"color:{T['link']}; text-decoration:none"
         if self.updating:
             text = html.escape(_("Updating to {version}…").format(version=self.update_version))
         elif self.update_version:
@@ -681,23 +689,66 @@ class MainWindow(QWidget, KeyboardLighting):
 
     def _theme_pref(self) -> str:
         v = str(self.settings.value("theme", "auto")).lower()
-        return v if v in THEME_CYCLE else "auto"
+        return v if v in THEME_NAMES or v in THEMES else "auto"
+
+    def _build_theme_menu(self) -> QMenu:
+        menu = QMenu(self)
+        self.theme_choices = QActionGroup(menu)
+        self.theme_choices.setExclusive(True)
+        self.theme_choices.triggered.connect(lambda action: self._set_theme(action.data()))
+
+        def add_choice(parent, theme_id, name):
+            action = parent.addAction(name)
+            action.setData(theme_id)
+            action.setCheckable(True)
+            self.theme_choices.addAction(action)
+
+        for theme_id, name in THEME_NAMES.items():
+            add_choice(menu, theme_id, _(name))
+        menu.addSeparator()
+        menu.addAction(_("More themes..."), self.open_theme_picker)
+        return menu
 
     def _theme_icon(self, *_args):
         pref = self._theme_pref()
-        ic = theme_icon(pref, T["dim"])
+        if pref == "auto" and T["name"] in THEMES:
+            pref = T["name"]  # A named theme can also come from BOREAS_THEME.
+        spec = THEMES.get(pref)
+        name = spec["name"] if spec else _(THEME_NAMES[pref])
+        ic = theme_icon(spec["base"] if spec else pref, T["dim"])
         if ic is not None:
             self.theme_btn.setIcon(ic)
-        self.theme_btn.setToolTip(_("Theme: {name} (click to change)").format(name=_(THEME_NAMES[pref])))
+        self.theme_btn.setToolTip(_("Theme: {name} (click to change)").format(name=name))
+        self.theme_choices.setExclusive(False)  # a theme from the picker leaves all three unchecked
+        for action in self.theme_choices.actions():
+            action.setChecked(action.data() == pref)
+        self.theme_choices.setExclusive(True)
         lic = theme_icon("lang", T["dim"])
         if lic is not None:
             self.lang_btn.setIcon(lic)
+        self.gpu_cardwire_hint.setText(
+            _("Eco without a reboot: install cardwire.")
+            + f' <a href="{CARDWIRE_HELP_URL}" style="color:{T["link"]};">' + _("How to install") + "</a>")
+
+    def _set_theme(self, theme_id: str):
+        previous_shape = T.get("_shape")
+        self.settings.setValue("theme", theme_id)
+        apply_theme(QApplication.instance(), theme_id)
+        if previous_shape != T.get("_shape"):
+            self._fit_header()
+            self._fit_main_page()
+
+    def open_theme_picker(self):
+        """The separate window with every theme."""
+        if self.theme_picker is None:
+            self.theme_picker = ThemePicker(self)
+        self.theme_picker.reveal()
 
     def cycle_theme(self):
-        """Auto → Light → Dark → Auto; the choice is saved."""
-        nxt = THEME_CYCLE[(THEME_CYCLE.index(self._theme_pref()) + 1) % len(THEME_CYCLE)]
-        self.settings.setValue("theme", nxt)
-        apply_theme(QApplication.instance(), nxt)
+        """Cycle from Auto to Light to Dark and save the choice."""
+        pref = self._theme_pref()
+        index = THEME_CYCLE.index(pref) if pref in THEME_CYCLE else 0
+        self._set_theme(THEME_CYCLE[(index + 1) % len(THEME_CYCLE)])
 
     def show_page(self, name: str):
         self.page = name
@@ -908,7 +959,8 @@ class MainWindow(QWidget, KeyboardLighting):
         self._render_notice(s.get("notice") or "")
 
         self.tray.setIcon(tray_icon(MODE_COLORS.get(cur["base"], ACCENT)))
-        self.tray.setToolTip(f"Boreas · {mode_name(cur)}" + (f" · GPU {_(dict(GPU_LABELS).get(g['mode'], g['mode']))}" if g else ""))
+        self.tray.setToolTip(plain_tip(
+            f"Boreas · {mode_name(cur)}" + (f" · GPU {_(dict(GPU_LABELS).get(g['mode'], g['mode']))}" if g else "")))
         self._build_tray_menu()
 
         if self.last_ac != s["ac"]:  # also on the first status (the automatic display setting is applied at start)
@@ -1139,7 +1191,7 @@ class MainWindow(QWidget, KeyboardLighting):
         self.kbd_more.hide()
         lay.addWidget(self.kbd_more)
 
-        self.more_window = QDialog(None, Qt.Window)
+        self.more_window = SceneDialog(None, Qt.Window)
         self.more_window.setObjectName("root")
         self.more_window.setAttribute(Qt.WA_StyledBackground, True)
         self.more_window.setWindowIcon(self.windowIcon())
@@ -1317,6 +1369,14 @@ class MainWindow(QWidget, KeyboardLighting):
         QApplication.quit()
         # if a window still refuses, quit is silently cancelled; nothing should stop Quit
         QTimer.singleShot(1500, lambda: QApplication.exit(0))
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        paint_scene(self)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        forget_scenes()  # in the tray nothing is painted: the pictures are drawn again when shown
 
     def closeEvent(self, e):
         if self.quitting:
