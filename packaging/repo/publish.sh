@@ -49,6 +49,18 @@ SRC_ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 git -C "$SRC_ROOT" rev-parse --verify --quiet "$REF^{commit}" >/dev/null \
     || { echo "git ref not found: $REF" >&2; exit 2; }
 
+# makepkg writes PACKAGER into every package; without it pacman -Qi shows "Unknown Packager".
+# PACKAGER from the environment or a makepkg.conf wins; otherwise the git identity of this checkout.
+if [ -z "${PACKAGER:-}" ] && ! grep -qs '^PACKAGER=' /etc/makepkg.conf /etc/makepkg.conf.d/*.conf \
+        "$HOME/.makepkg.conf" "${XDG_CONFIG_HOME:-$HOME/.config}/pacman/makepkg.conf"; then
+    git_name=$(git -C "$SRC_ROOT" config user.name || true)
+    git_email=$(git -C "$SRC_ROOT" config user.email || true)
+    if [ -n "$git_name" ] && [ -n "$git_email" ]; then
+        export PACKAGER="$git_name <$git_email>"
+    fi
+fi
+echo "==> packager: ${PACKAGER:-makepkg.conf (or Unknown Packager)}"
+
 mkdir -p "$REPO_DIR/x86_64"
 REPO_DIR=$(cd "$REPO_DIR" && pwd)
 OUT=$REPO_DIR/x86_64
