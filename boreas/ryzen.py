@@ -9,6 +9,7 @@ carried was removed (docs/cpu-smu.md says why).
 
 from __future__ import annotations
 
+import errno
 import os
 import struct
 import threading
@@ -75,6 +76,10 @@ FAMILIES = {
 
 class SmuError(Exception):
     pass
+
+
+class SmuBusy(SmuError):
+    """The BIOS kept the mailbox to itself: nothing was written and the bridge is not at fault."""
 
 
 class SmuAccessError(SmuError):
@@ -185,7 +190,20 @@ class BridgeSmu:
             try:
                 buf = bytearray(struct.pack("<8I", ABI, op, arg, 0, 0, 0, 0, 0))
                 try:
-                    self._ioctl(fd, buf)
+                    try:
+                        self._ioctl(fd, buf)
+                    except OSError as exc:
+                        if exc.errno != errno.EBUSY:
+                            raise
+                        # EBUSY: the BIOS held its mailbox lock for the module's whole wait and
+                        # nothing was written. One more try; a second refusal fails this call
+                        # only and does not latch the bridge off.
+                        try:
+                            self._ioctl(fd, buf)
+                        except OSError as again:
+                            if again.errno != errno.EBUSY:
+                                raise
+                            raise SmuBusy("The BIOS is using the SMU mailbox (busy)") from again
                 except OSError as exc:
                     raise self._fault(f"SMU module call failed: {exc.strerror or exc}") from exc
                 _, _, _, status, result, _, _, _ = struct.unpack("<8I", buf)

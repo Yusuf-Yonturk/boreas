@@ -2579,6 +2579,17 @@ class TestKeyboardProfileConfig(Base):
         config.sanitize_settings(data)
         return data
 
+    def test_unknown_lighting_fields_are_dropped(self):
+        extra = {"mode": "static", "color": [1, 2, 3], "speed": "fast", "junk": "x" * 5000}
+        data = self.clean({"1": self.profile(aura=dict(extra))})
+        self.assertEqual(data["kbd_profiles"]["1"]["aura"], {"mode": "static", "color": [1, 2, 3], "speed": "fast"})
+        data = {"aura": dict(extra)}
+        config.sanitize_aura(data)
+        self.assertEqual(data["aura"], {"mode": "static", "color": [1, 2, 3], "speed": "fast"})
+        data = {"aura": {"mode": "keys", "color": [1, 2, 3], "keys": {"esc": [4, 5, 6], "nokey": [1, 1, 1]}, "junk": 1}}
+        config.sanitize_aura(data)                             # per-key colors stay, checked as before
+        self.assertEqual(data["aura"], {"mode": "keys", "color": [1, 2, 3], "keys": {"esc": [4, 5, 6]}})
+
     def test_old_config_gets_independent_empty_defaults(self):
         c = config.Config()
         del c.data["kbd_profiles"], c.data["game_profiles"]
@@ -2752,6 +2763,47 @@ class TestGames(unittest.TestCase):
             self.assertIs(games.scan(["game"]), games.INCOMPLETE)
         read.assert_not_called()
 
+    def test_bounded_scan_gives_up_on_a_read_that_never_returns(self):
+        # /proc/PID/cmdline is read from the process's own memory and can block for ever
+        release, calls = threading.Event(), []
+
+        def stuck(matches):
+            calls.append(matches)
+            release.wait(5)
+            return matches[0]
+
+        bounded = games.Bounded(lambda matches: games.scan(matches), timeout=0.05)
+        with patch.object(games, "scan", side_effect=stuck):
+            self.assertIs(bounded(["game"]), games.INCOMPLETE)
+            self.assertTrue(bounded.stuck)
+            started = time.monotonic()
+            self.assertIs(bounded(["game"]), games.INCOMPLETE)     # no second worker beside the stuck one
+            self.assertLess(time.monotonic() - started, 0.04)
+            self.assertEqual(calls, [["game"]])
+            release.set()
+            bounded._thread.join(5)
+            self.assertEqual(bounded(["other"]), "other")           # usable again once the read returned
+            self.assertFalse(bounded.stuck)
+
+    def test_bounded_scan_returns_results_and_raises_errors_of_the_scan(self):
+        self.process(1)
+        self.assertEqual(games.scan_bounded(["game"]), "game")
+        self.assertEqual(games.candidates_bounded(), ["game"])
+        with patch.object(games, "scan", side_effect=RuntimeError("broken")), self.assertRaises(RuntimeError):
+            games.scan_bounded(["game"])
+
+    def test_a_process_entry_that_blocks_does_not_hang_the_caller(self):
+        path = self.process(7)
+        os.unlink(path + "/cmdline")
+        os.mkfifo(path + "/cmdline")                               # open() waits for a writer that never comes
+        bounded = games.Bounded(lambda matches: games.scan(matches), timeout=0.2)
+        started = time.monotonic()
+        self.assertIs(bounded(["game"]), games.INCOMPLETE)
+        self.assertLess(time.monotonic() - started, 2)
+        with open(path + "/cmdline", "wb"):                        # let the worker go
+            pass
+        bounded._thread.join(5)
+
     def test_scan_visits_numeric_pids_newest_first(self):
         for pid in (2, 11, 9, 100):
             self.process(pid, comm=f"game{pid}")
@@ -2865,6 +2917,18 @@ class TestAuraZonesAndFollow(Base):
         self.assertEqual(list(aura.message("static", (1, 2, 3), zone=3))[:7], [0x5D, 0xB3, 3, 0, 1, 2, 3])
         self.assertEqual(aura.message("static", (0, 0, 0), zone=1)[9], 0)   # off, not a random color
 
+    def test_unstored_effect_and_zones_send_no_apply_packet(self):
+        self.packets()
+        aura.apply("breathe", (1, 2, 3), (4, 5, 6), "slow", keep=False)
+        sent = self.packets()
+        self.assertEqual([p[:2] for p in sent], [bytes([0x5D, 0xB3]), bytes([0x5D, 0xB5])])
+        aura.apply_zones([(1, 1, 1)] * aura.ZONE_COUNT, keep=False)
+        sent = self.packets()
+        self.assertEqual(len(sent), aura.ZONE_COUNT + 1)
+        self.assertNotIn(bytes([0x5D, 0xB4]), [p[:2] for p in sent])
+        aura.apply("static", (1, 2, 3))
+        self.assertEqual(self.packets()[-1][:2], bytes([0x5D, 0xB4]))    # a user's own choice is stored
+
     def test_zone_colors_are_written_left_to_right_and_stored(self):
         aura.apply_zones([(255, 0, 0), (0, 255, 0), (0, 0, 255), (9, 9, 9)])
         p = self.packets()
@@ -2934,6 +2998,8 @@ class TestAuraZonesAndFollow(Base):
         with self.assertRaises(ValueError):
             aura.apply_zones([(1, 2, 3)] * aura.ZONE_COUNT)
         self.assertEqual(hw.read(aura.TUF_RGB), "0 0 0 140 255 1")
+        aura.apply("breathe", (9, 8, 7), speed="fast", keep=False)   # a game profile is not stored either
+        self.assertEqual(hw.read(aura.TUF_RGB), "0 1 9 8 7 2")
 
     def test_tuf_keyboard_in_the_service(self):
         self.assertFalse(TestDaemon.make(self).status()["aura_one_color"])
@@ -3601,7 +3667,7 @@ class TestKeyboardProfilesDaemon(Base):
         show.assert_called_once_with(aura.scale(aura.BATTERY_STOPS, 76))
         with patch.object(d, "apply_aura") as apply:
             d.apply_extras()
-        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"])
+        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"], keep=True)
         with patch.object(d, "apply_aura") as apply:
             d.follow_game("game.exe")
         apply.assert_not_called()
@@ -3960,11 +4026,91 @@ class TestKeyboardProfilesDaemon(Base):
         d = self.make()
 
         def candidates():
+            # the bounded call waits up to SCAN_TIMEOUT: holding the service lock here would stall every command
             self.assertFalse(d.lock._is_owned())
             return ["game.exe", "native"]
 
-        with patch.object(games, "running_candidates", side_effect=candidates):
+        with patch.object(games, "candidates_bounded", side_effect=candidates) as bounded:
             self.assertEqual(d.handle({"cmd": "processes"}), {"processes": ["game.exe", "native"]})
+        bounded.assert_called_once_with()
+
+    def test_processes_command_answers_empty_when_the_scan_is_stuck(self):
+        d = self.make()
+        with patch.object(games, "candidates_bounded", return_value=games.INCOMPLETE):
+            self.assertEqual(d.handle({"cmd": "processes"}), {"processes": []})
+
+    def test_watch_scans_through_the_bounded_worker(self):
+        d, _ = self.game()
+        with patch.object(games, "scan_bounded", return_value=games.INCOMPLETE) as bounded, \
+                patch.object(games, "scan") as direct, patch.object(d, "follow_game") as follow:
+            self.watch_steps(d, 1)
+        bounded.assert_called_once_with(["game.exe"])
+        direct.assert_not_called()
+        follow.assert_called_once_with(games.INCOMPLETE)
+
+    def test_saved_lighting_keeps_only_known_fields(self):
+        d = self.make()
+        d.cfg["aura"] = None
+        sent = {"mode": "static", "color": [1, 2, 3], "junk": "x" * 60000, "nested": {"a": [1]}}
+        with patch.object(d, "apply_aura"):
+            key = self.save(d, aura=sent)
+        for stored in (d.cfg["aura"], d.cfg["kbd_profiles"][key]["aura"], config.Config()["aura"],
+                       config.Config()["kbd_profiles"][key]["aura"]):
+            self.assertEqual(stored, {"mode": "static", "color": [1, 2, 3]})
+        self.assertLess(os.path.getsize(d.cfg.path), 20000)
+
+    def test_game_lighting_is_never_stored_in_the_keyboard(self):
+        d, key = self.game()                                  # game() already entered the game
+        with patch.object(aura, "apply") as write:
+            d.follow_game(None)
+            d.follow_game("game.exe")
+            d.follow_game(None)
+        self.assertEqual(write.call_count, 3)
+        for call in write.call_args_list:
+            self.assertIs(call.kwargs["keep"], False)
+        d.cfg["kbd_profiles"][key]["aura"] = {"mode": "zones", "color": [1, 2, 3],
+                                              "zones": [[1, 2, 3]] * aura.ZONE_COUNT}
+        with patch.object(aura, "apply_zones") as zones:
+            d.follow_game("game.exe")
+        self.assertIs(zones.call_args.kwargs["keep"], False)
+        with patch.object(aura, "apply") as write:
+            d.handle({"cmd": "set_aura", "mode": "static", "color": [5, 6, 7]})
+        self.assertIsNot(write.call_args.kwargs.get("keep", True), False)   # the user's own choice is stored
+
+    def test_reapply_and_fan_key_during_a_game_do_not_store_the_game_lighting(self):
+        d, key = self.game()
+        with patch.object(aura, "apply") as write:
+            d.handle({"cmd": "reapply"})
+        self.assertEqual([c.args[1] for c in write.call_args_list], [(200, 20, 30)])   # the game's color
+        self.assertIs(write.call_args.kwargs["keep"], False)
+        with patch.object(aura, "has_fan_key", return_value=True), patch.object(d, "apply_aura") as apply:
+            d.handle({"cmd": "set_fan_led", "value": "off" if d.cfg["fan_led"] != "off" else "mode"})
+        self.assertIs(apply.call_args.kwargs["keep"], False)
+        d.handle({"cmd": "set_aura", "mode": "static", "color": [5, 6, 7]})    # the user overrides the game
+        with patch.object(aura, "apply") as write:
+            d.handle({"cmd": "reapply"})
+        self.assertEqual(write.call_args.args[1], (5, 6, 7))
+        self.assertIs(write.call_args.kwargs["keep"], True)                      # their own choice is stored
+        d.follow_game(None)
+        with patch.object(aura, "apply") as write:
+            d.handle({"cmd": "reapply"})
+        self.assertIs(write.call_args.kwargs["keep"], True)
+
+    def test_stuck_game_scan_is_logged_once_and_again_when_it_answers(self):
+        d, _ = self.game()
+        lines, bounded = [], Mock()
+        states = iter([(games.INCOMPLETE, True), (games.INCOMPLETE, True), (None, False), (None, False)])
+
+        def scan(matches):
+            found, bounded.stuck = next(states)
+            return found
+
+        bounded.side_effect = scan
+        with patch.object(daemon, "log", side_effect=lines.append), patch.object(games, "scan_bounded", bounded):
+            self.watch_steps(d, 7)
+        self.assertEqual(bounded.call_count, 4)
+        self.assertEqual([line.split(":")[0] for line in lines if line.startswith("game scan")], ["game scan"] * 2)
+        self.assertIn("does not answer", lines[0])
 
     def test_status_has_numeric_profile_order_summaries_and_active_binding(self):
         d, key = self.game()
@@ -4030,7 +4176,7 @@ class TestKeyboardProfilesDaemon(Base):
         d, key = self.game(mode="battery")
         with patch.object(d, "apply_aura") as apply:
             d.apply_extras()
-        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"])
+        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"], keep=False)
         self.assertEqual(hw.kbd_brightness()[0], 1)
         d.aura_shown = None
         with patch.object(aura, "show") as show:
@@ -4099,7 +4245,7 @@ class TestKeyboardProfilesDaemon(Base):
                             self.assertEqual(show.call_count, 0 if expected["mode"] == "static" else 1)
                             with patch.object(d, "apply_aura") as apply:
                                 d.apply_extras()
-                            apply.assert_called_once_with(expected)
+                            apply.assert_called_once_with(expected, keep=False)
                             d.follow_game(None)
                             self.assertEqual(d.effective_aura()["mode"], mode)
                             continue
@@ -4117,7 +4263,7 @@ class TestKeyboardProfilesDaemon(Base):
                         self.assertEqual(show.call_count, 0 if mode == "static" else 1)
                     with patch.object(d, "apply_aura") as apply:
                         d.apply_extras()
-                    apply.assert_called_once_with(d.cfg["aura"])
+                    apply.assert_called_once_with(d.cfg["aura"], keep=True)
                     self.assertEqual(d.handle({"cmd": "status"})["game_active"],
                                      {"match": "game.exe", "profile": key})
 
@@ -4129,7 +4275,7 @@ class TestKeyboardProfilesDaemon(Base):
             d.follow_game("game.exe")
             apply.assert_not_called()
             d.follow_game("other.exe")
-        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"])
+        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"], keep=False)
         self.assertEqual(d.game_active, {"match": "other.exe", "profile": key})
         self.assertEqual(d.effective_brightness(), 1)
         d.handle({"cmd": "set_kbd", "brightness": 2})
@@ -4159,7 +4305,7 @@ class TestKeyboardProfilesDaemon(Base):
                 d.cfg["aura"] = {"mode": mode, "color": [60, 70, 80]}
                 with patch.object(d, "apply_aura", wraps=d.apply_aura) as apply:
                     self.save(d, "Updated", id=key)
-                apply.assert_called_once_with(d.cfg["aura"])
+                apply.assert_called_once_with(d.cfg["aura"], keep=False)
                 self.assertEqual(hw.kbd_brightness()[0], 3)
                 self.assertFalse(d.game_active.get("overridden", False))
                 self.assertEqual(config.Config()["kbd_profiles"][key]["name"], "Updated")
@@ -4181,7 +4327,7 @@ class TestKeyboardProfilesDaemon(Base):
         with patch.object(d, "apply_aura", side_effect=OSError("offline")) as apply:
             self.save(d, "Updated", id=key)
             d.follow_game("game.exe")
-        apply.assert_called_once_with(d.cfg["aura"])
+        apply.assert_called_once_with(d.cfg["aura"], keep=False)
         self.assertEqual(d.notice, "Could not apply the game keyboard profile: offline")
 
     def test_explicit_aura_and_brightness_during_game_win_and_restore_new_values(self):
@@ -4196,7 +4342,7 @@ class TestKeyboardProfilesDaemon(Base):
         d.follow_game("game.exe")  # the same game does not overwrite the explicit action
         with patch.object(d, "apply_aura") as apply:
             d.follow_game(None)
-        apply.assert_called_once_with(d.cfg["aura"])
+        apply.assert_called_once_with(d.cfg["aura"], keep=False)
         self.assertEqual(config.Config()["aura"]["color"], [30, 40, 50])
         self.assertEqual(hw.kbd_brightness()[0], 2)
 
@@ -4204,7 +4350,7 @@ class TestKeyboardProfilesDaemon(Base):
         d, key = self.game()
         with patch.object(d, "apply_aura") as apply:
             d.handle({"cmd": "kbd_profile_delete", "id": key})
-        apply.assert_called_once_with(d.cfg["aura"])
+        apply.assert_called_once_with(d.cfg["aura"], keep=False)
         self.assertEqual(hw.kbd_brightness()[0], 3)
         self.assertIsNone(d.game_active)
         loaded = config.Config()
@@ -4215,7 +4361,7 @@ class TestKeyboardProfilesDaemon(Base):
         d, _ = self.game()
         with patch.object(d, "apply_aura") as apply:
             d.handle({"cmd": "game_unbind", "match": "/games/GAME.EXE"})
-        apply.assert_called_once_with(d.cfg["aura"])
+        apply.assert_called_once_with(d.cfg["aura"], keep=False)
         self.assertIsNone(d.game_active)
         self.assertEqual(hw.kbd_brightness()[0], 3)
 
@@ -4226,7 +4372,7 @@ class TestKeyboardProfilesDaemon(Base):
             d.handle({"cmd": "game_bind", "match": "game.exe", "profile": key})
             apply.assert_not_called()
             d.follow_game("game.exe")
-        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"])
+        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"], keep=False)
         self.assertEqual(d.game_active["profile"], key)
 
     def test_restore_skips_absent_persistent_lighting_and_brightness(self):
@@ -4286,7 +4432,7 @@ class TestKeyboardProfilesDaemon(Base):
         with patch.object(games, "scan") as scan, patch.object(d, "apply_aura") as apply:
             self.watch_steps(d, 1)
         scan.assert_not_called()
-        apply.assert_called_once_with(d.cfg["aura"])
+        apply.assert_called_once_with(d.cfg["aura"], keep=False)
         self.assertIsNone(d.game_active)
 
     def test_watch_discards_scan_when_bindings_change_during_it(self):

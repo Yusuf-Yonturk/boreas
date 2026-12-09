@@ -3,6 +3,16 @@
 Boreas shows these notes from the **Release notes** link when a new version is available.
 Newest version first.
 
+## Unreleased
+
+- **60 themes.** Besides Light and Dark there are 60 themes: dark, light and colorful ones. 26 of them paint a scene behind the window, such as a pine forest or a glacier. The theme button in the header opens a menu with Auto, Light and Dark; **More themes...** opens the rest. `BOREAS_THEME` accepts a theme's id too
+- **Install outside /usr.** `sudo ./install.sh --prefix DIR` puts Boreas in another place, and updates stay there. The place must belong to root, and only root may be able to write to it; the installer stops otherwise. Settings come back after sleep through a small service, `boreas-resume.service`
+- **Read-only systems such as Fedora Atomic.** The installer uses `/usr/local` there by itself. The CPU temperature module is not built on these systems, so the software target is used; `packaging/fedora/` has an akmods spec for the module
+- **A game that does not answer no longer stops the service.** Looking for running games is limited to 2 seconds, and the list of running programs in the game picker too
+- **A game's keyboard lighting is not saved in the keyboard.** The lighting of a game profile is shown but not written to the keyboard's own memory, so the keyboard does not start with the last game's colors
+- **Names are shown as plain text.** A profile or mode name with markup in it is shown as it was typed
+- **CPU temperature ceiling: steadier SMU access.** The module leaves at least 50 ms between two commands, and a call is no longer refused because another one is still waiting. When the BIOS is using the mailbox, Boreas tries once more instead of giving the ceiling up
+
 ## 0.1.15
 
 - **Separate power limits on battery.** Each mode can use different power limits on AC and battery. Unplugging the charger applies the battery limits; plugging it back in restores the AC limits. By default both use the same values.

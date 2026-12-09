@@ -38,6 +38,9 @@ The installer masks asusd, supergfxd and power-profiles-daemon. Only one of Bore
 
 On Arch or CachyOS you can also [install Boreas as a package](docs/install.md#arch-and-cachyos-package).
 
+On a read-only system such as Fedora Atomic the installer puts Boreas under `/usr/local`.
+`sudo ./install.sh --prefix DIR` picks another place. Only root may be able to write to it. Updates stay in the place you chose.
+
 To remove Boreas, run `sudo ./uninstall.sh`. Your settings stay in `/etc/boreas`.
 
 Full requirements, languages and fonts are in [docs/install.md](docs/install.md).
@@ -58,9 +61,17 @@ Full requirements, languages and fonts are in [docs/install.md](docs/install.md)
 - A keyboard color that follows the CPU temperature, the GPU mode or the battery.
 - Battery charge limit.
 - Refresh rate and panel overdrive. Refresh rate control needs KDE.
-- 11 languages, a light and a dark theme, and updates from inside the app.
+- 11 languages, 60 themes besides Light and Dark, and updates from inside the app.
 
 The full table and the list of what is not done yet are in [docs/features.md](docs/features.md).
+
+## Themes
+
+![The Boreas window in its 60 themes, side by side](docs/themes-wall.jpg)
+
+Boreas comes with 60 themes besides Light and Dark: dark, light and colorful ones.
+26 of them paint a scene behind the window, such as a pine forest, a glacier or a synthwave sunset.
+Click the theme button in the header and choose **More themes...** to pick one. Boreas keeps your choice.
 
 ## Tested hardware
 
@@ -90,17 +101,17 @@ boreasctl cpufloor 45    # the target never lowers SPL below 45 W
 
 Fan curves, power limits, CPU Boost, the power profile and keyboard effects are set in the window.
 
-The window follows the system theme. The header button switches between auto, light and dark.
+The window follows the system theme. The theme button in the header switches between Auto, Light and Dark, and **More themes...** opens the rest.
 
 You can start the window with other settings:
 
 ```bash
-BOREAS_THEME=dark boreas   # dark theme
+BOREAS_THEME=dark boreas   # dark theme; a theme's id works too, for example tokyo-night
 BOREAS_SCALE=1 boreas      # window size, default 0.78
 BOREAS_LANG=ja boreas      # language
 ```
 
-`BOREAS_THEME` works only while the header button is on Auto.
+`BOREAS_THEME` works only while the theme button is on Auto.
 
 The **Fans and power** button in the top right opens fan curves, power limits and battery settings. Press it again to go back.
 
@@ -127,6 +138,7 @@ Do not run another power tuning service at the same time.
 
 On supported AMD Ryzen laptops the CPU's own controller (SMU) can hold the ceiling itself. This uses Boreas's own `boreas_smu` kernel module.
 The module is on by default and still new. It needs `dkms` and your kernel headers.
+On a read-only system the installer does not build it. `packaging/fedora/` has an akmods spec for it.
 It needs the `\_SB.AM00` lock in your BIOS, except on Ryzen 4000 and 5000 mobile. The check below tells you.
 If the module is missing or fails, Boreas uses the software target.
 In games, a low ceiling in a quiet mode can cost a lot of clock speed. See [docs/cpu-smu.md](docs/cpu-smu.md).

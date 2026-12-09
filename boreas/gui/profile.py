@@ -13,6 +13,7 @@ from ..i18n import _, tr_msg
 from .common import run_async, u, uv
 from .keys import KeyColorsEditor
 from .lighting import KeyboardLighting
+from .scenes import SceneDialog
 from .widgets import card, scroll_page
 
 
@@ -23,6 +24,16 @@ def profile_button(symbol):
     button.setCursor(Qt.PointingHandCursor)
     button.setStyleSheet("QPushButton { padding:0; }")
     return button
+
+
+def confirm_plain(parent, title: str, text: str) -> bool:
+    """A yes/no question whose text is never read as markup.
+
+    QMessageBox.question guesses the format: a name that comes from the service and looks like
+    HTML would be rendered, and an <img> in it makes the window read a local file."""
+    box = QMessageBox(QMessageBox.Question, title, text, QMessageBox.Yes | QMessageBox.No, parent)
+    box.setTextFormat(Qt.PlainText)
+    return box.exec() == QMessageBox.Yes
 
 
 def profile_name(parent, title, initial=""):
@@ -36,7 +47,7 @@ def profile_name(parent, title, initial=""):
     return name
 
 
-class ProfileEditor(QDialog, KeyboardLighting):
+class ProfileEditor(SceneDialog, KeyboardLighting):
     def __init__(self, main):
         super().__init__(None, Qt.Window)
         self.main = main
@@ -232,8 +243,8 @@ class ProfileEditor(QDialog, KeyboardLighting):
 
     def delete_profile(self):
         profile = self.selected_profile()
-        if profile and QMessageBox.question(self, _("Delete"), _("Delete keyboard profile {name}?").format(
-                name=profile["name"])) == QMessageBox.Yes:
+        if profile and confirm_plain(self, _("Delete"), _("Delete keyboard profile {name}?").format(
+                name=profile["name"])):
             self.main.action("kbd_profile_delete", id=profile["id"])
 
     def _render_games(self):

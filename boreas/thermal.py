@@ -32,6 +32,11 @@ REAPPLY_WINDOW = 10.0
 # CPU is never uncapped for longer than one step.
 GUARD_STEP = 0.1
 GUARD_WINDOW = 8.0
+# The BIOS uses the same mailbox and can keep it for longer than a write waits (ryzen.SmuBusy).
+# Nothing is wrong with the bridge then, so the write is repeated instead of handing the target to
+# power-feedback for good; only a BIOS that stays busy for BUSY_TRIES writes in a row ends there.
+BUSY_RETRY = 2.0
+BUSY_TRIES = 5
 REAPPLY_PERIOD = 30.0  # families that drop the ceiling under load (ryzen.Family.reapply)
 
 # power-feedback bands and rates; e = temperature - target (integer Tctl)
@@ -126,6 +131,7 @@ class Controller:
         self.last_recover = float("-inf")
         self.reapply_at: float | None = None
         self.reapply_until = float("-inf")
+        self.busy_tries = 0  # SMU writes in a row the BIOS refused as busy
         self.smu_left: int | None = None  # SMU ceiling that could not be taken back (until reboot)
         self.release_dwell = RELEASE_DWELL
         self.released_at = float("-inf")
@@ -332,6 +338,7 @@ class Controller:
         self.over_since = None
         self._reset_relapse()
         self.reapply_at = None
+        self.busy_tries = 0
         self.resync_log = []
         self.last_tick = float("-inf")
         self.last_recover = float("-inf")
@@ -387,16 +394,38 @@ class Controller:
     def _start_smu_bridge(self, target: int) -> None:
         try:
             self.bridge.set(target)
-            self.target = target
-            self.applied = target
-            self.state = "active"
-            now = time.monotonic()
-            self.last_tick = now
-            self.reapply_at = now + REAPPLY_STEP
-            self.reapply_until = now + REAPPLY_WINDOW
-            self._guard(target)
+            self._smu_written(target)
+        except ryzen.SmuBusy as e:
+            self._smu_busy(target, e)
         except (OSError, ValueError, ryzen.SmuError) as e:
             self._fall_back(target, str(e))
+
+    def _smu_written(self, target: int) -> None:
+        self.busy_tries = 0
+        self.smu_left = None  # whatever was left in the firmware is overwritten now
+        self.target = target
+        self.applied = target
+        self.state = "active"
+        now = time.monotonic()
+        self.last_tick = now
+        self.reapply_at = now + REAPPLY_STEP
+        self.reapply_until = now + REAPPLY_WINDOW
+        self._guard(target)
+
+    def _smu_busy(self, target: int, error: Exception) -> None:
+        """The BIOS refused the write as busy: keep the bridge and write again in BUSY_RETRY seconds.
+        The ceiling written before (if any) is still in the firmware meanwhile."""
+        self.busy_tries += 1
+        if self.busy_tries >= BUSY_TRIES:
+            self._fall_back(target, str(error))
+            return
+        if self.busy_tries == 1:
+            self.event("cpu target: the BIOS is using the SMU mailbox; trying again")
+        self.target = target
+        self.state = "active"
+        now = time.monotonic()
+        self.last_tick = now
+        self.reapply_at = now + BUSY_RETRY
 
     def _guard(self, target: int) -> None:
         """Re-write the SMU ceiling every guard_step seconds for guard_window seconds on a thread
@@ -428,6 +457,7 @@ class Controller:
         target keeps working. A ceiling the SMU acknowledged earlier stays in the firmware until
         it is overwritten or the machine restarts; it is only ever lower than the default."""
         self.event(f"cpu target: SMU ceiling unavailable ({reason}); using power-feedback")
+        self.busy_tries = 0
         self._note_left_ceiling()
         self.applied = None
         self.reapply_at = None
@@ -543,12 +573,17 @@ class Controller:
                 self.last_tick = now
                 try:
                     self.bridge.set(self.target)
+                    if self.busy_tries or self.applied != self.target:
+                        self._smu_written(self.target)  # the write the BIOS kept waiting
+                        return
                     self.applied = self.target
                     self.state = "active"
                     if now + REAPPLY_STEP <= self.reapply_until:
                         self.reapply_at = now + REAPPLY_STEP
                     elif self.bridge.f is not None and self.bridge.f.reapply:
                         self.reapply_at = now + REAPPLY_PERIOD
+                except ryzen.SmuBusy as e:
+                    self._smu_busy(self.target, e)
                 except (OSError, ValueError, ryzen.SmuError) as e:
                     self._fall_back(self.target, str(e))
             return

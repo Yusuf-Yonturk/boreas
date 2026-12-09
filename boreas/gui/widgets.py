@@ -37,7 +37,7 @@ class Switch(QAbstractButton):
         d = h - 2 * m
         on_right = self.isChecked() != (self.layoutDirection() == Qt.RightToLeft)  # mirrored in RTL
         x = w - m - d if on_right else m
-        p.setBrush(QColor("#ffffff"))
+        p.setBrush(QColor(T["knob"]))
         p.drawEllipse(QRectF(x, m, d, d))
         if self.hasFocus():
             p.setBrush(Qt.NoBrush)
@@ -63,7 +63,7 @@ class CheckDot(QWidget):
         path.moveTo(6.2, 10.3)
         path.lineTo(8.7, 12.8)
         path.lineTo(13.7, 7.4)
-        pen = QPen(QColor("#ffffff"), 1.7)
+        pen = QPen(QColor(T["onAccent"]), 1.7)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(pen)

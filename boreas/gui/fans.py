@@ -106,7 +106,7 @@ class CurveEditor(QWidget):
         qp.drawPath(path)
         for i in range(POINTS):
             pt = self._pt(i)
-            qp.setBrush(QColor("#ffffff") if i == self.drag else col)
+            qp.setBrush(QColor(T["handle"]) if i == self.drag else col)
             qp.setPen(QPen(col, 2) if i == self.drag else Qt.NoPen)
             qp.drawEllipse(pt, 6, 6)
             if i == self.drag:
