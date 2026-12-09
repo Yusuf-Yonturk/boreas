@@ -132,6 +132,7 @@ def build_style(p: dict) -> str:
     if (alpha := shape.get("card_alpha")) is not None and card_bg.startswith("#") and len(card_bg) == 7:
         r, g, b = (int(card_bg[i:i + 2], 16) for i in (1, 3, 5))
         card_bg = f"rgba({r},{g},{b},{alpha})"  # scenic themes: the painted background shows through a little
+    bar_bg = p["win"] if bg == p["win"] and shape.get("card_alpha") is None else "transparent"
     root_bg = f"QWidget#root {{ background:{bg}; }}\n" if bg != p["win"] else ""
     hw = u(19)                     # slider handle (without the border)
     ht = hw + 2
@@ -201,10 +202,10 @@ QCheckBox::indicator {{ width:{u(18)}px; height:{u(18)}px; border:{border}px sol
 QCheckBox::indicator:checked {{ background:{p['fill']}; border-color:{p['fill']}; image:url({check}); }}
 
 QScrollArea {{ border:none; background:transparent; }}
-QScrollBar:vertical {{ width:{u(10)}px; background:{p['win']}; margin:0; }}
+QScrollBar:vertical {{ width:{u(10)}px; background:{bar_bg}; margin:0; }}
 QScrollBar::handle:vertical {{ background:{p['track']}; border-radius:{radius(u(4))}px; min-height:30px; margin:2px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:{p['win']}; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:{bar_bg}; }}
 """
 
 

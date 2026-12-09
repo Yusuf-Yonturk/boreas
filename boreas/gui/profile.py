@@ -90,9 +90,7 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
         self.game_now.setObjectName("dim")
         self.game_now.setTextFormat(Qt.PlainText)
         self.bindings = QListWidget()
-        self.bindings.ensurePolished()
-        self.bindings.setFixedHeight(3 * (self.bindings.fontMetrics().height() + uv(5))
-                                     + 2 * self.bindings.frameWidth())
+        self.fit_bindings()
         games.addWidget(self.bindings)
         footer = QHBoxLayout()
         self.add_game_button = QPushButton(_("Add game..."))
@@ -218,6 +216,12 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
     def _write_brightness(self, value, profile_id):
         hold = ("kbd", value) if profile_id == self.profile_id else None
         self.main.action("set_kbd", hold=hold, brightness=value, profile=profile_id)
+
+    def fit_bindings(self):
+        """Three rows tall in the typeface of the theme in use."""
+        self.bindings.ensurePolished()
+        self.bindings.setFixedHeight(3 * (self.bindings.fontMetrics().height() + uv(5))
+                                     + 2 * self.bindings.frameWidth())
 
     def staged_aura(self):
         if not self.isVisible() or not self._keys_staged:

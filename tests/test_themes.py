@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from boreas import i18n  # noqa: E402
-from boreas.gui import app as A, common  # noqa: E402
+from boreas.gui import app as A, common, scenes  # noqa: E402
 from boreas.gui.themes import GROUPS, THEMES, THEME_IDS, palette_for  # noqa: E402
 
 
@@ -71,6 +71,7 @@ class TestThemes(unittest.TestCase):
                 image = scenes.render(theme_id, 300, 400).toImage()
                 self.assertEqual((image.width(), image.height()), (300, 400))
                 self.assertTrue(any(image.pixelColor(x, y).alpha() for x in range(0, 300, 7) for y in range(0, 400, 7)))
+                scenes.forget()
                 self.assertEqual(scenes.render(theme_id, 300, 400).toImage(), image)  # same picture on every start
 
     def test_scene_cache_keeps_only_the_scenes_in_use(self):
@@ -289,7 +290,15 @@ class TestThemes(unittest.TestCase):
                                               "light", *(t for g in GROUPS[1:] for t, s in THEMES.items() if s["group"] == g)])
         self.assertEqual([t for t, tile in picker.tiles.items() if tile.isChecked()], ["dark"])
         picker.grab()  # every tile paints without raising
+        for tile in picker.tiles.values():  # the ones scrolled out of view too
+            tile.grab()
+        self.assertTrue(picker.tiles["pine"]._scene)   # scenic themes show their picture in the preview
+        self.assertFalse(picker.tiles["dark"]._scene)
         paper = picker.tiles["paper"]
+        probe = A.ValueSlider("Charge limit", 20, 100, 80, "%", max_text="Unlimited")
+        self.addCleanup(probe.deleteLater)
+        probe.name.setMaximumWidth(1)   # stale measurements, as if taken with another typeface
+        probe.value.setFixedWidth(1)
         with patch.object(A, "theme_icon", wraps=A.theme_icon) as icon:
             paper.click()
             icon.assert_any_call("light", common.T["dim"])
@@ -298,6 +307,28 @@ class TestThemes(unittest.TestCase):
         self.assertEqual(saved.value("theme"), "paper")
         self.assertEqual(common.T["name"], "paper")
         self.assertIn("Paper", window.theme_btn.toolTip())
+        self.assertIn(f"border-radius:{round(8 * 0.4)}px", window.aura_color.styleSheet())
+        self.assertNotIn(window, scenes._shown)
+        picker.tiles["pine"].click()   # a scenic theme paints its picture in the window, at the window's size
+        window.grab()
+        key, picture = scenes._shown[window]
+        self.assertEqual(key[:3], ("pine", window.width(), window.height()))
+        self.assertEqual(picture.toImage(), scenes.render(*key).toImage())
+        window.resize(window.width(), window.height() + 40)   # mid-resize: the old picture, stretched
+        window.grab()
+        self.assertEqual(scenes._shown[window][0], key)
+        self.assertTrue(window._scene_timer.isActive())
+        window._scene_timer.timeout.emit()                      # settled: drawn again at the new size
+        window.grab()
+        self.assertEqual(scenes._shown[window][0][2], window.height())
+        paper.click()
+        window.grab()
+        self.assertNotIn(window, scenes._shown)
+        self.assertGreaterEqual(probe.value.width(), probe.value_width())   # widths follow the theme's typeface
+        fm = probe.name.fontMetrics()
+        self.assertEqual(probe.name.maximumWidth(),
+                         fm.horizontalAdvance(probe.name.text()) + fm.horizontalAdvance(" ") + 2)
+        self.assertIn("transparent", common.build_style(palette_for("pine")).split("QScrollBar:vertical {")[1].split("}")[0])
         self.assertIn(common.T["link"], window.gpu_cardwire_hint.text())
         self.assertEqual([choice.data() for choice in window.theme_choices.actions() if choice.isChecked()], [])
         self.assertEqual([t for t, tile in picker.tiles.items() if tile.isChecked()], ["paper"])
