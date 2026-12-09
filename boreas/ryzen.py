@@ -78,6 +78,10 @@ class SmuError(Exception):
     pass
 
 
+class SmuBusy(SmuError):
+    """The BIOS kept the mailbox to itself: nothing was written and the bridge is not at fault."""
+
+
 class SmuAccessError(SmuError):
     """A bridge fault disables further SMU access in this process."""
 
@@ -199,7 +203,7 @@ class BridgeSmu:
                         except OSError as again:
                             if again.errno != errno.EBUSY:
                                 raise
-                            raise SmuError("The BIOS is using the SMU mailbox (busy)") from again
+                            raise SmuBusy("The BIOS is using the SMU mailbox (busy)") from again
                 except OSError as exc:
                     raise self._fault(f"SMU module call failed: {exc.strerror or exc}") from exc
                 _, _, _, status, result, _, _, _ = struct.unpack("<8I", buf)

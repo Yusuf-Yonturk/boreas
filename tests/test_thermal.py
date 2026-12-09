@@ -823,7 +823,7 @@ class TestSmuBridgeBackend(unittest.TestCase):
         self._power_limits()
         self.c.start(83)
         self.assertIsNone(self.c.status()["smu_left"])
-        self.ioctl_err = OSError(16, "Device or resource busy")
+        self.ioctl_err = OSError(110, "Connection timed out")
         self.now += thermal.REAPPLY_STEP
         self.c.tick()
         st = self.c.status()
@@ -831,6 +831,64 @@ class TestSmuBridgeBackend(unittest.TestCase):
         self.assertTrue(any("stays in the firmware" in e for e in self.c.drain_events()))
         self.c.stop(restore=True)
         self.assertEqual(self.c.status()["smu_left"], 83)  # off is not "no ceiling"
+
+    def test_a_busy_bios_at_start_is_tried_again(self):
+        # both tries of a write were refused: the bridge stays the backend and the write is repeated
+        self._power_limits()
+        self.ioctl_err = OSError(16, "Device or resource busy")
+        self.c.start(83)
+        st = self.c.status()
+        self.assertEqual((st["control"], st["state"], st["target"], st["applied"]), ("smu-bridge", "active", 83, None))
+        self.assertEqual(self.c.written, {})  # power-feedback did not take the power limits
+        self.ioctl_err = None
+        self.now += thermal.BUSY_RETRY
+        self.c.tick()
+        st = self.c.status()
+        self.assertEqual((st["control"], st["applied"], st["error"]), ("smu-bridge", 83, ""))
+
+    def test_a_busy_bios_during_a_rewrite_keeps_the_ceiling(self):
+        self._power_limits()
+        self.c.start(83)
+        self.ioctl_err = OSError(16, "Device or resource busy")
+        self.now += thermal.REAPPLY_STEP
+        self.c.tick()
+        st = self.c.status()
+        self.assertEqual((st["control"], st["applied"], st["smu_left"]), ("smu-bridge", 83, None))
+        self.ioctl_err = None
+        self.calls.clear()
+        self.now += thermal.BUSY_RETRY
+        self.c.tick()
+        self.assertIn((ryzen.OP_SET_TCTL, 83), self.calls)
+        self.assertEqual(self.c.status()["control"], "smu-bridge")
+
+    def test_a_bios_that_stays_busy_ends_in_power_feedback(self):
+        self._power_limits()
+        self.ioctl_err = OSError(16, "Device or resource busy")
+        self.c.start(83)
+        for _ in range(thermal.BUSY_TRIES - 2):
+            self.now += thermal.BUSY_RETRY
+            self.c.tick()
+            self.assertEqual(self.c.status()["control"], "smu-bridge")
+        self.now += thermal.BUSY_RETRY
+        self.c.tick()
+        st = self.c.status()
+        self.assertEqual((st["control"], st["state"]), ("power-feedback", "active"))
+        self.assertEqual(self.bridge.error, "")
+
+    def test_a_ceiling_written_again_is_no_longer_reported_as_left(self):
+        self._power_limits()
+        self.c.start(83)
+        self.ioctl_err = OSError(110, "Connection timed out")
+        self.now += thermal.REAPPLY_STEP
+        self.c.tick()
+        self.assertEqual(self.c.status()["smu_left"], 83)
+        self.c.stop(restore=True)
+        self.ioctl_err = None
+        self.bridge.error = ""          # a restart of the service: the bridge is tried again
+        self.c.active_backend = None
+        self.c.start(83)
+        st = self.c.status()
+        self.assertEqual((st["control"], st["applied"], st["smu_left"]), ("smu-bridge", 83, None))
 
     def test_one_busy_refusal_is_retried(self):
         # EBUSY: the BIOS held its mailbox lock and the module wrote nothing; the next try goes through
