@@ -1,7 +1,7 @@
 # Maintainer: Yusuf Yontürk <140352702+Yusuf-Yonturk@users.noreply.github.com>
 
 pkgname=boreas
-pkgver=0.1.15
+pkgver=0.1.16
 pkgrel=1
 pkgdesc="Control panel for ASUS ROG and TUF laptops: performance modes, fan curves, power limits, GPU modes, Aura lighting, charge limit"
 arch=('any')
@@ -16,7 +16,7 @@ optdepends=('polkit: enable Boreas from its window instead of a terminal'
             'noto-fonts: Hindi and Arabic interface')
 install=boreas.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('7a89f87111ccd18fe6170681895c206a59057f7a0d7bea0a49bbca201684c66f')
+sha256sums=('9e37499e77b410d12a5417b562417aabacef30dbe7829155eb159ae3f83edc0a')
 
 check() {
     cd "$pkgname-$pkgver"
