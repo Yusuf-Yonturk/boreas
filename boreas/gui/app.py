@@ -27,8 +27,8 @@ from .profile import ProfileEditor, profile_button, profile_name
 from .scenes import SceneDialog, forget as forget_scenes, paint_scene
 from .theme_picker import ThemePicker
 from .themes import THEMES
-from .widgets import (Segmented, Switch, ValueSlider, card, fan_icon, footer_bar, hint, hline, row,
-                      scroll_page, theme_icon)
+from .widgets import (Segmented, Switch, ValueSlider, card, fan_icon, footer_bar, hint, hline, refit_text_widths,
+                      row, scroll_page, theme_icon)
 
 AUTOSTART = os.path.expanduser("~/.config/autostart/boreas.desktop")
 AUTOSTART_ENTRY = ("[Desktop Entry]\nType=Application\nName=Boreas\n"
@@ -735,6 +735,11 @@ class MainWindow(QWidget, KeyboardLighting):
         self.settings.setValue("theme", theme_id)
         apply_theme(QApplication.instance(), theme_id)
         if previous_shape != T.get("_shape"):
+            refit_text_widths(QApplication.instance().allWidgets())
+            self._paint_color()
+            if self.profile_editor is not None:
+                self.profile_editor._paint_color()
+                self.profile_editor.fit_bindings()
             self._fit_header()
             self._fit_main_page()
 

@@ -3,17 +3,18 @@
 import re
 
 from PySide6.QtCore import QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QAbstractButton, QButtonGroup, QDialog, QGridLayout, QLabel, QVBoxLayout, QWidget
 
 from ..i18n import _
 from .common import T, bus, u, uv
-from .scenes import SceneDialog
+from .scenes import SceneDialog, render
 from .themes import DARK, GROUPS, LIGHT, THEMES, palette_for
 from .widgets import scroll_page
 
 COLUMNS = 4
 _STOP = re.compile(r"stop:\s*([\d.]+)\s+(#[0-9a-fA-F]{3,8})")
+_RADIAL = re.compile(r"cx:\s*([\d.]+),\s*cy:\s*([\d.]+),\s*radius:\s*([\d.]+)")
 _LINE = re.compile(r"x1:\s*([\d.]+),\s*y1:\s*([\d.]+),\s*x2:\s*([\d.]+),\s*y2:\s*([\d.]+)")
 
 
@@ -39,6 +40,7 @@ class ThemeTile(QAbstractButton):
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedSize(u(166), uv(124))
         self.setToolTip(name)
+        self._scene = None  # the theme's painted background, drawn small on first paint
 
     def sizeHint(self) -> QSize:
         return self.size()
@@ -48,10 +50,15 @@ class ThemeTile(QAbstractButton):
         stops = _STOP.findall(bg)
         if not stops:
             return _color(self.palette_["win"])
-        line = _LINE.search(bg)
-        x1, y1, x2, y2 = (float(v) for v in line.groups()) if line else (0.0, 0.0, 1.0, 1.0)
-        grad = QLinearGradient(rect.left() + x1 * rect.width(), rect.top() + y1 * rect.height(),
-                               rect.left() + x2 * rect.width(), rect.top() + y2 * rect.height())
+        if radial := _RADIAL.search(bg):
+            cx, cy, radius = (float(v) for v in radial.groups())
+            grad = QRadialGradient(rect.left() + cx * rect.width(), rect.top() + cy * rect.height(),
+                                   radius * max(rect.width(), rect.height()))
+        else:
+            line = _LINE.search(bg)
+            x1, y1, x2, y2 = (float(v) for v in line.groups()) if line else (0.0, 0.0, 1.0, 1.0)
+            grad = QLinearGradient(rect.left() + x1 * rect.width(), rect.top() + y1 * rect.height(),
+                                   rect.left() + x2 * rect.width(), rect.top() + y2 * rect.height())
         for pos, colour in stops:
             grad.setColorAt(min(1.0, float(pos)), QColor(colour))
         return grad
@@ -69,12 +76,31 @@ class ThemeTile(QAbstractButton):
         qp.setPen(QPen(_color(T["border"]), 1))
         qp.setBrush(self._background(outer))
         qp.drawRoundedRect(outer, r, r)
+        if self._scene is None:
+            # drawn at window width so it looks like the real thing, kept at the tile's own size
+            full = render(self.theme_id, 570, round(570 * outer.height() / outer.width()), 1.0, p)
+            dpr = self.devicePixelRatioF()
+            self._scene = False
+            if full is not None:
+                self._scene = full.scaled(round(outer.width() * dpr), round(outer.height() * dpr),
+                                          Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        if self._scene:
+            qp.save()
+            clip = QPainterPath()
+            clip.addRoundedRect(outer, r, r)
+            qp.setClipPath(clip)
+            qp.setRenderHint(QPainter.SmoothPixmapTransform)
+            qp.drawPixmap(outer, self._scene, QRectF(self._scene.rect()))
+            qp.restore()
 
         # card
         card = outer.adjusted(u(8), uv(9), -u(8), -uv(9))
         cr = u(7) * min(k, 1.6)
         qp.setPen(QPen(_color(p["border"]), max(1, int(shape.get("border", 1)))))
-        qp.setBrush(_color(p["card"]))
+        card_colour = _color(p["card"])
+        if (alpha := shape.get("card_alpha")) is not None:
+            card_colour.setAlphaF(alpha)
+        qp.setBrush(card_colour)
         qp.drawRoundedRect(card, cr, cr)
 
         # name, in the theme's own text colour

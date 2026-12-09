@@ -5,7 +5,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog, QComboBox, QHBoxLayout, QPushButton, QSizePolicy, QSlider, QWidget
 
 from ..i18n import _
-from .common import u, uv
+from .common import T, u, uv
 from .widgets import hline, row
 
 
@@ -159,10 +159,11 @@ class KeyboardLighting:
         self._show_color2()
 
     def _paint_color(self):
+        corner = round(8 * T.get("_shape", {}).get("radius", 1.0))
         for button, color in ((self.aura_color, self.color), (self.aura_color2, self.color2 or self.color),
                               *zip(self.aura_zone_buttons, self.zone_colors)):
             button.setStyleSheet(f"QPushButton {{ background:{color.name()}; border:1px solid rgba(0,0,0,0.15);"
-                                 " border-radius:8px; padding:0; }")
+                                 f" border-radius:{corner}px; padding:0; }}")
 
     def _show_color2(self):
         """Only the color controls the chosen effect uses are on screen."""

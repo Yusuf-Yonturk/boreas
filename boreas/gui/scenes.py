@@ -7,8 +7,9 @@ by the theme name, so a theme looks the same on every start.
 
 import math
 import random
+import weakref
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (QBrush, QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
                            QRadialGradient)
 from PySide6.QtWidgets import QDialog
@@ -20,11 +21,16 @@ from .common import T
 # for a new size at every step; the sizes left behind are dropped, the ones still painted stay.
 _cache: dict[tuple, QPixmap] = {}
 _CACHE_LIMIT = 3
+# What each window is showing: (key, pixmap). While its edge is dragged the window stretches this
+# picture and draws the exact one only when the size has settled.
+_shown: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_SETTLE_MS = 140
 
 
 def forget() -> None:
     """Drop the kept scenes: nothing is on screen (the window went to the tray)."""
     _cache.clear()
+    _shown.clear()
 
 
 def _c(colour: str, alpha: int) -> QColor:
@@ -264,14 +270,20 @@ def aurora(qp, w, h, rng, p):
 
 
 def synthwave(qp, w, h, rng, p):
-    _sun(qp, w * 0.84, h * 0.045, w * 0.17, "#ffd84a", "#ff3d8a", 120)
+    qp.save()
+    qp.setClipRect(QRectF(0, 0, w, h * 0.86))  # a half sun on the horizon, clear of the header
+    _sun(qp, w * 0.5, h * 0.86, w * 0.2, "#ffd84a", "#ff3d8a", 150, slits=False)
+    qp.restore()
     _fade(qp, QRectF(0, h * 0.8, w, h * 0.2), "#ff2fa0", 0, 70)
     _floor_grid(qp, w, h, h * 0.86, "#ff4fc3", 150)
     _dots(qp, rng, w, h * 0.3, 40, ("#ffffff", "#ffc6f0"), (40, 180), (0.4, 1.1))
 
 
 def vaporwave(qp, w, h, rng, p):
-    _sun(qp, w * 0.83, h * 0.05, w * 0.15, "#ff9ad5", "#ffd9a0", 100)
+    qp.save()
+    qp.setClipRect(QRectF(0, 0, w, h * 0.88))
+    _sun(qp, w * 0.5, h * 0.88, w * 0.18, "#ff9ad5", "#ffd9a0", 130, slits=False)
+    qp.restore()
     _glow(qp, w * 0.1, h * 0.35, w * 0.6, "#7fe7ff", 70)
     _glow(qp, w * 0.9, h * 0.7, w * 0.6, "#ff9be0", 70)
     _floor_grid(qp, w, h, h * 0.88, "#b05cff", 95)
@@ -366,11 +378,11 @@ def rgb_edge(qp, w, h, rng, p):
 
 def racing(qp, w, h, rng, p):
     qp.setPen(Qt.NoPen)
-    for offset, width, alpha in ((0.62, 0.06, 75), (0.71, 0.02, 55)):
+    for offset, width, alpha in ((0.5, 0.05, 75), (0.575, 0.018, 55)):
         x = w * offset
         qp.setBrush(_c(p["blue"], alpha))
         qp.drawPolygon(QPolygonF([QPointF(x, 0), QPointF(x + w * width, 0),
-                                  QPointF(x + w * width - h * 0.13, h * 0.13), QPointF(x - h * 0.13, h * 0.13)]))
+                                  QPointF(x + w * width - h * 0.05, h * 0.05), QPointF(x - h * 0.05, h * 0.05)]))
     cell = 9
     for row in range(2):
         for col in range(int(w // cell) + 1):
@@ -450,21 +462,25 @@ SCENES = {
 }
 
 
-def render(name: str, w: int, h: int, dpr: float = 1.0) -> QPixmap | None:
-    """The scene of the named theme as a transparent pixmap, or None when the theme has none."""
+def render(name: str, w: int, h: int, dpr: float = 1.0, palette: dict | None = None) -> QPixmap | None:
+    """The scene of the named theme as a transparent pixmap, or None when the theme has none.
+
+    With `palette` the scene is drawn in that theme's colours (not the one in use) and is not kept."""
     draw = SCENES.get(name)
     if draw is None or w <= 0 or h <= 0:
         return None
     key = (name, w, h, dpr)
-    pm = _cache.pop(key, None)
+    pm = _cache.pop(key, None) if palette is None else None
     if pm is None:
         pm = QPixmap(round(w * dpr), round(h * dpr))
         pm.setDevicePixelRatio(dpr)
         pm.fill(Qt.transparent)
         qp = QPainter(pm)
         qp.setRenderHint(QPainter.Antialiasing)
-        draw(qp, float(w), float(h), random.Random(name), T)
+        draw(qp, float(w), float(h), random.Random(name), T if palette is None else palette)
         qp.end()
+        if palette is not None:
+            return pm
         while len(_cache) >= _CACHE_LIMIT:
             _cache.pop(next(iter(_cache)))
     _cache[key] = pm  # last in the dict: the one used longest ago goes first
@@ -473,11 +489,38 @@ def render(name: str, w: int, h: int, dpr: float = 1.0) -> QPixmap | None:
 
 def paint_scene(widget) -> None:
     """Call from a root window's paintEvent: draws the scene of the theme in use over the background."""
-    pm = render(T.get("name", ""), widget.width(), widget.height(), widget.devicePixelRatioF())
-    if pm is not None:
-        qp = QPainter(widget)
-        qp.drawPixmap(0, 0, pm)
-        qp.end()
+    name = T.get("name", "")
+    if name not in SCENES or widget.width() <= 0 or widget.height() <= 0:
+        _shown.pop(widget, None)
+        return
+    key = (name, widget.width(), widget.height(), widget.devicePixelRatioF())
+    held = _shown.get(widget)
+    stretch = False
+    if held is None or held[0] != key:
+        same_picture = held is not None and (held[0][0], held[0][3]) == (key[0], key[3])
+        if same_picture and not getattr(widget, "_scene_due", False):
+            timer = getattr(widget, "_scene_timer", None)
+            if timer is None:
+                timer = widget._scene_timer = QTimer(widget)
+                timer.setSingleShot(True)
+                timer.setInterval(_SETTLE_MS)
+
+                def settle(w=widget):
+                    w._scene_due = True
+                    w.update()
+                timer.timeout.connect(settle)
+            timer.start()
+            stretch = True
+        else:
+            widget._scene_due = False
+            held = _shown[widget] = (key, render(*key))
+    qp = QPainter(widget)
+    if stretch:
+        qp.setRenderHint(QPainter.SmoothPixmapTransform)
+        qp.drawPixmap(QRectF(widget.rect()), held[1], QRectF(held[1].rect()))
+    else:
+        qp.drawPixmap(0, 0, held[1])
+    qp.end()
 
 
 class SceneDialog(QDialog):

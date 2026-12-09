@@ -294,6 +294,29 @@ def with_info(label: QWidget, text: str) -> QWidget:
     return w
 
 
+def _fit_label(label) -> None:
+    if isinstance(label, QLabel):
+        label.ensurePolished()
+        fm = label.fontMetrics()
+        label.setMaximumWidth(fm.horizontalAdvance(label.text()) + fm.horizontalAdvance(" ") + 2)
+
+
+def refit_text_widths(widgets) -> None:
+    """Measure again every width that was taken from the font: a theme may bring its own typeface."""
+    groups = {}
+    for w in widgets:
+        if isinstance(w, (ValueSlider, ControlRow)):
+            _fit_label(w.name)
+            if isinstance(w, ValueSlider):
+                w.value.setFixedWidth(w.value_width())
+            if (group := getattr(w, "_aligned", None)) is not None:
+                groups[id(group)] = group
+        elif isinstance(getattr(w, "label", None), QLabel) and hasattr(w, "icon"):
+            _fit_label(w.label)
+    for group in groups.values():
+        align_sliders(group)
+
+
 def _labelled(label: QWidget, icon: QLabel | None = None) -> QWidget:
     """label, then an optional icon right after its text, then the free space.
 
@@ -304,10 +327,8 @@ def _labelled(label: QWidget, icon: QLabel | None = None) -> QWidget:
     h = QHBoxLayout(w)
     h.setContentsMargins(0, 0, 0, 0)
     h.setSpacing(u(6))
-    if isinstance(label, QLabel):
-        label.ensurePolished()
-        fm = label.fontMetrics()
-        label.setMaximumWidth(fm.horizontalAdvance(label.text()) + fm.horizontalAdvance(" ") + 2)
+    w.label = label
+    _fit_label(label)
     h.addWidget(label, 100)
     w.icon = icon
     if icon is not None:
@@ -324,6 +345,7 @@ def align_sliders(sliders) -> None:
     head = max(s.head_width() for s in sliders)
     value = max((s.value_width() for s in sliders if isinstance(s, ValueSlider)), default=0)
     for s in sliders:
+        s._aligned = sliders
         s.head.setFixedWidth(head)
         if isinstance(s, ValueSlider):
             s.value.setFixedWidth(value)
