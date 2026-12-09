@@ -3,6 +3,11 @@
 Boreas shows these notes from the **Release notes** link when a new version is available.
 Newest version first.
 
+## 0.1.17
+
+- **Full Turbo speed after CPU Boost was off.** When a mode with CPU Boost set to Disabled was followed by a mode with boost on, or when the CPU temperature target turned boost back on, the CPU stayed at its base clock until a reboot. This has been so since 0.1.6. Boreas now raises the CPU's frequency limit again whenever it turns boost on. On a ROG Strix G713PV (Ryzen 9 7845HX), Turbo after such a mode went from 2954 MHz to 3675 MHz under full load
+- **A pacman repository.** Boreas and the CPU temperature module can be installed from a signed pacman repository; docs/install.md has the steps. The `boreas` package now depends on `boreas-smu-dkms`, which switches the module on for the Ryzen CPUs it knows and loads it without a reboot. A saved choice (`/etc/boreas/smu` or `smu-off`) is kept
+
 ## 0.1.16
 
 - **60 themes.** Besides Light and Dark there are 60 themes: dark, light and colorful ones. 26 of them paint a scene behind the window, such as a pine forest or a glacier. The theme button in the header opens a menu with Auto, Light and Dark; **More themes...** opens the rest. `BOREAS_THEME` accepts a theme's id too
