@@ -27,10 +27,12 @@ sudo BOREAS_SMU=1 ./install.sh # switch it on again
 installs and the in-app update keep the choice even though pkexec does not carry the environment.
 An invalid value warns without changing either file. Uninstalling also keeps these choices.
 
-A copy installed as a package (`packaging/aur/boreas`) takes the package
-`packaging/aur/boreas-smu-dkms` instead. It carries the same module source, `/etc/boreas/smu` and
-`/usr/lib/modules-load.d/boreas-smu.conf`; the `dkms` package's pacman hook builds the module.
-Package builds do not select a default based on the build machine's CPU.
+A copy installed as a package (`packaging/aur/boreas`) depends on the package
+`packaging/aur/boreas-smu-dkms`, which carries the same module source; the `dkms` package's pacman
+hook builds the module. When Boreas is installed or updated, its package makes the same choice
+as the installer on the machine it is installed on: a CPU family the module knows gets
+`/etc/boreas/smu` and `/etc/modules-load.d/boreas-smu.conf`, and a saved choice is kept.
+On any other CPU neither file is written and the module is never loaded.
 
 When `/etc/boreas/smu` exists, the installer builds the kernel module `boreas_smu` from `smu/`
 with DKMS for every installed kernel that has its headers, and loads it at boot
