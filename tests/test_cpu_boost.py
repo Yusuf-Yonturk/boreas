@@ -82,6 +82,38 @@ class CpuBoostTests(unittest.TestCase):
         hw.set_cpu_boost('disabled')
         self.assertEqual([hw.read(p) for p in per_cpu], ['0', '0'])
 
+    def max_freq_files(self, scaling, cpuinfo):
+        """amd-pstate after boost off: cpuinfo_max_freq is back at the boost clock, scaling_max_freq
+        stays at the base clock (measured on a G713PV, kernel 6.18: 3001000 vs 5299639)."""
+        files = []
+        for i in range(2):
+            d = f'/sys/devices/system/cpu/cpu{i}/cpufreq'
+            self.put(f'{d}/scaling_max_freq', str(scaling))
+            self.put(f'{d}/cpuinfo_max_freq', str(cpuinfo))
+            files.append(f'{d}/scaling_max_freq')
+        return files
+
+    def test_enabling_boost_lifts_a_max_frequency_left_at_the_base_clock(self):
+        files = self.max_freq_files(3001000, 5299639)
+        hw.set_cpu_boost('max')
+        self.assertEqual([hw.read(f) for f in files], ['5299639'] * 2)
+
+    def test_disabling_boost_leaves_the_max_frequency_to_the_kernel(self):
+        files = self.max_freq_files(3001000, 3001000)
+        hw.set_cpu_boost('disabled')
+        self.assertEqual([hw.read(f) for f in files], ['3001000'] * 2)
+
+    def test_a_max_frequency_that_cannot_be_lifted_is_reported(self):
+        files = self.max_freq_files(3001000, 5299639)
+        original = hw.write
+        def write(path, value):
+            if path != files[0]:
+                original(path, value)
+        with patch.object(hw, 'write', side_effect=write):
+            with self.assertRaisesRegex(OSError, 'scaling_max_freq'):
+                hw.set_boost_enabled(True)
+        self.assertEqual(hw.read(files[1]), '5299639')  # the other CPUs are still lifted
+
 
 class CpuGovernorTests(unittest.TestCase):
     """The per-mode power profile is the cpufreq governor; 'default' restores the driver's own."""
