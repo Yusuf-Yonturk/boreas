@@ -35,6 +35,26 @@ sudo ./install.sh
 
 Then open **Boreas** from the application menu, or run `boreas`.
 
+### Another place than /usr
+
+```bash
+sudo ./install.sh --prefix /opt/boreas
+```
+
+- Boreas then lives under that folder: the programs in `bin`, the code in `lib/boreas`, the menu entry and icons in `share`.
+- The service files go to `/etc/systemd/system`, and `/etc/boreas/prefix` records the place.
+- A later `sudo ./install.sh` without `--prefix` updates Boreas where it is. So does the in-app update.
+- To move Boreas to another place, run `sudo ./uninstall.sh` first.
+- The folder, the folders Boreas uses in it and every folder above them must belong to root, and only root may be able to write to them. The installer stops otherwise, before it writes anything: the service runs programs from there as root.
+  `/usr/local` on Debian and Ubuntu can be written by the `staff` group, so it is refused there. Use `/opt/boreas`.
+
+### Read-only systems (Fedora Atomic and similar)
+
+- On a system where `/usr` cannot be written, the installer uses `/usr/local` by itself. You do not need `--prefix`.
+- The CPU temperature ceiling module is not built there, because DKMS does not fit an image-based system. The CPU temperature target still works, through the software method.
+  [packaging/fedora/](../packaging/fedora/) has an akmods spec for the module.
+- After sleep, `boreas-resume.service` applies your settings again. An install under `/usr` uses a systemd sleep hook for that.
+
 For eBPF GPU switching, install cardwire separately. Boreas uses its official `cardwired` daemon.
 Setup and limits are in [the cardwire backend](gpu-engine.md#cardwire-backend-d-bus).
 
@@ -129,6 +149,7 @@ sudo ./uninstall.sh
 ```
 
 This removes Boreas and the masks the installer added. Those services come back.
+It also removes a copy installed with `--prefix` or under `/usr/local`.
 A service you had masked or disabled yourself before Boreas stays that way.
 If you first installed Boreas 0.1.7 or older, uninstall also unmasks services you masked yourself.
 Your settings stay in `/etc/boreas`.

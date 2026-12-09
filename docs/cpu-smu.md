@@ -44,6 +44,8 @@ with DKMS for every installed kernel that has its headers, and loads it at boot
 Otherwise, and after any SMU error, the target keeps working through power-feedback. The service
 log says which one is in use and why (`cpu target: SMU ceiling unavailable (...)`).
 
+A busy BIOS is not an SMU error. See [When the BIOS is busy](#when-the-bios-is-busy).
+
 ### Secure Boot
 
 With Secure Boot on, the kernel loads `boreas_smu` only if it is signed with a key enrolled in MOK.
@@ -267,6 +269,26 @@ Hence the module's two rules:
 2. It holds the BIOS's `\_SB.AM00` (`acpi_acquire_mutex`, 500 ms) for every message, so the BIOS and
    Boreas never write the mailbox at the same time. A BIOS without that mutex does not get the
    module, except on Renoir / Lucienne / Cezanne (below).
+
+### When the BIOS is busy
+
+- The module takes its own lock first and the BIOS mutex second. So the 500 ms wait counts only the
+  time the BIOS holds the mailbox, and a second caller is not refused because the first one is
+  still waiting for its reply.
+- Two commands are at least 50 ms apart. The wait is done before the BIOS mutex is taken.
+- If the BIOS holds the mutex for the whole 500 ms, the module writes nothing and returns `EBUSY`.
+  The service tries once more at once.
+- If that try is refused too, the service keeps the SMU ceiling and writes again 2 seconds later
+  (`cpu target: the BIOS is using the SMU mailbox; trying again`). The ceiling written before stays
+  in the firmware meanwhile.
+- Only five refusals in a row hand the target to power-feedback.
+
+Measured on a ROG Strix G713PV on 2026-12-09, with a test module that held `\_SB.AM00`:
+
+| Mutex held for | What the service did |
+|---|---|
+| 950 ms | The first call returned `EBUSY` after 0.5 s. The retry went through. |
+| 2500 ms | Both tries of two calls returned `EBUSY`. The service logged the wait and wrote the ceiling 2 s later, still through the SMU. |
 
 ### Which ASUS BIOSes carry the lock
 
