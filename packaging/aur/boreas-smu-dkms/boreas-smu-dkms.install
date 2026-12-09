@@ -1,12 +1,10 @@
 post_install() {
     cat <<'MSG'
 ==> The boreas_smu module is built for every kernel with headers installed
-    (linux-headers, linux-lts-headers, ...). It loads at the next boot; to use it now:
-
-        sudo modprobe boreas_smu && sudo systemctl try-restart boreasd
-
-    'boreasctl status' then shows "control": "smu-bridge". On a CPU or BIOS the module
-    does not support it does not load and Boreas keeps the power-feedback controller.
+    (linux-headers, linux-lts-headers, ...). The boreas package switches it on for the
+    Ryzen CPUs the module knows; there it is loaded as soon as it is built, and
+    'boreasctl status' shows "control": "smu-bridge". On another CPU the module is
+    not loaded and Boreas keeps the power-feedback controller.
 MSG
 }
 
@@ -24,7 +22,9 @@ pre_remove() {
 }
 
 post_remove() {
-    modprobe -r boreas_smu 2>/dev/null || true
+    # rmmod, not modprobe -r: the dkms hook removed the module file before this transaction, and
+    # modprobe finds nothing to unload once the file is out of modules.dep
+    rmmod boreas_smu 2>/dev/null || true
     if [ -f /run/boreas-smu-dkms-restart ]; then
         rm -f /run/boreas-smu-dkms-restart
         systemctl start boreasd.service 2>/dev/null || true

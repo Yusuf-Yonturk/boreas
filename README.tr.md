@@ -36,14 +36,26 @@ Sonra uygulama menüsünden **Boreas**'ı açın.
 
 Kurulum asusd, supergfxd ve power-profiles-daemon'ı maskeler. Boreas ve asusctl aynı anda çalışamaz. Bkz. [kurulumun neyi değiştirdiği](docs/install.md#what-the-installer-changes).
 
-Arch ya da CachyOS'ta Boreas'ı [paket olarak da kurabilirsiniz](docs/install.md#arch-and-cachyos-package).
-
 Fedora Atomic gibi salt okunur bir sistemde kurulum Boreas'ı `/usr/local` altına koyar.
 `sudo ./install.sh --prefix DIR` ile başka bir yer seçebilirsiniz. Oraya yalnız root yazabilmelidir. Güncellemeler seçtiğiniz yerde kalır.
 
 Boreas'ı kaldırmak için `sudo ./uninstall.sh` çalıştırın. Ayarlarınız `/etc/boreas` içinde kalır.
 
 Tüm gereksinimler, diller ve yazı tipleri [docs/install.md](docs/install.md) dosyasında.
+
+### Arch, CachyOS ve pacman kullanan diğer dağıtımlar
+
+```bash
+curl -O https://yusuf-yonturk.github.io/boreas-repo/boreas.asc
+sudo pacman-key --add boreas.asc
+sudo pacman-key --lsign-key 56E3711BFF6CA4A3C98354812B6971F1FB47207B
+printf '\n[boreas]\nServer = https://yusuf-yonturk.github.io/boreas-repo/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Sy boreas
+```
+
+Sonra uygulama menüsünden **Boreas**'ı açın ve **Boreas'ı etkinleştir**'i seçin.
+
+Ayrıntılar [docs/install.md](docs/install.md#arch-and-cachyos-package) dosyasında.
 
 ## Özellikler
 
@@ -160,7 +172,7 @@ Boreas günde bir kez GitHub'a bakar. Yeni bir sürüm çıktıysa pencerede **G
 Elle güncellemek için depoda `git pull` ve `sudo ./install.sh` çalıştırın. Sonra `boreas`'tan çıkıp yeniden açın.
 Kontrolü kapatmak için tepsi menüsündeki **Güncellemeleri denetle** seçeneğini kullanın ya da `BOREAS_NO_UPDATE_CHECK=1` ayarlayın.
 
-Paketle kurulumda uygulama içi güncelleme yoktur. Paketi `git pull` ve `makepkg -si` ile güncelleyin.
+Paketle kurulumda uygulama içi güncelleme yoktur. Paket sistemin geri kalanıyla birlikte güncellenir: `sudo pacman -Syu`.
 
 Tüm adımlar [docs/install.md](docs/install.md#updating) dosyasında.
 

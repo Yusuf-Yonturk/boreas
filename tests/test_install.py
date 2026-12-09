@@ -1429,6 +1429,169 @@ class PackagingTests(InstallTestCase):
         self.assertEqual({p: p.stat().st_mtime_ns for p in self.stage.rglob('*')}, before)
 
 
+class PackageSmuChoiceTests(unittest.TestCase):
+    """One `pacman -S boreas` brings the module; the package switches it on where install.sh would."""
+
+    PACKAGES = ('boreas', 'boreas-git')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / 'proc').mkdir()
+        self.settings = self.root / 'etc/boreas'
+        self.on = self.settings / 'smu'
+        self.off = self.settings / 'smu-off'
+        self.modules_load = self.root / 'etc/modules-load.d/boreas-smu.conf'
+
+    def cpu(self, vendor='AuthenticAMD', family=0x19, model=0x61):
+        (self.root / 'proc/cpuinfo').write_text(
+            f'vendor_id : {vendor}\ncpu family : {family}\nmodel : {model}\n')
+
+    def depends(self, package):
+        text = (REPO / f'packaging/aur/{package}/PKGBUILD').read_text()
+        return shlex.split(re.search(r'^depends=\((.*?)\)', text, re.M | re.S).group(1))
+
+    def run_choice(self, package, hook='post_install', **extra):
+        """The package's own hook, with its absolute paths moved under the fake root."""
+        script = (REPO / f'packaging/aur/{package}/boreas.install').read_text()
+        # post_remove deletes /usr/lib/boreas/boreas: the hooks get a link to the sources under
+        # the fake root, never the repository itself
+        lib = self.root / 'usr/lib/boreas'
+        lib.mkdir(parents=True, exist_ok=True)
+        if not (lib / 'boreas').is_symlink():
+            (lib / 'boreas').symlink_to(REPO / 'boreas')
+        # systemctl and boreas-setup must not reach the host from the hooks
+        stub = self.root / 'bin'
+        stub.mkdir(exist_ok=True)
+        self.setup_log = self.root / 'setup.log'
+        (stub / 'systemctl').write_text('#!/bin/sh\nexit 0\n')
+        (stub / 'boreas-setup').write_text(
+            f'#!/bin/sh\necho "$*" >> {shlex.quote(str(self.setup_log))}\nexit ${{SETUP_EXIT:-0}}\n')
+        for name in ('systemctl', 'boreas-setup'):
+            (stub / name).chmod(0o755)
+        for real, fake in (('/usr/lib/boreas', str(lib)), ('/usr/bin/python3', sys.executable),
+                           ('/usr/bin/boreas-setup', str(stub / 'boreas-setup')),
+                           ('/etc/', f'{self.root}/etc/')):
+            self.assertIn(real, script)
+            script = script.replace(real, fake)
+        env = {'PATH': f"{stub}:{os.environ['PATH']}", 'BOREAS_SYSFS_ROOT': str(self.root), **extra}
+        return subprocess.run(['sh', '-c', f'{script}\n{hook}'], env=env, capture_output=True, text=True)
+
+    def test_packages_depend_on_the_module_without_a_cycle(self):
+        for package in self.PACKAGES:
+            with self.subTest(package=package):
+                self.assertIn('boreas-smu-dkms', self.depends(package))
+        self.assertEqual(self.depends('boreas-smu-dkms'), ['dkms'])
+
+    def test_module_package_ships_no_choice_of_its_own(self):
+        text = (REPO / 'packaging/aur/boreas-smu-dkms/PKGBUILD').read_text()
+        package = text.split('package() {', 1)[1]
+        self.assertNotIn('"$pkgdir/usr/lib/modules-load.d', package)
+        self.assertNotIn('"$pkgdir/etc/boreas', package)
+
+    def test_known_ryzen_family_loads_the_module_at_boot(self):
+        for package in self.PACKAGES:
+            for hook in ('post_install', 'post_upgrade'):
+                with self.subTest(package=package, hook=hook):
+                    shutil.rmtree(self.root / 'etc', ignore_errors=True)
+                    self.cpu()
+                    result = self.run_choice(package, hook)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.on.read_text(), ryzen.CHOICE_DEFAULT)
+                    self.assertEqual(self.modules_load.read_text(), 'boreas_smu\n')
+
+    def test_other_cpus_never_ask_for_the_module(self):
+        for vendor, family, model in (('GenuineIntel', 6, 183), ('AuthenticAMD', 0x19, 0x21)):
+            with self.subTest(vendor=vendor, model=model):
+                shutil.rmtree(self.root / 'etc', ignore_errors=True)
+                self.cpu(vendor, family, model)
+                result = self.run_choice('boreas')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(self.on.exists())
+                self.assertFalse(self.modules_load.exists())
+
+    def test_saved_choice_wins_over_the_default(self):
+        self.cpu()
+        self.settings.mkdir(parents=True)
+        self.off.write_text(ryzen.CHOICE_USER)
+        self.modules_load.parent.mkdir(parents=True)
+        self.modules_load.write_text('boreas_smu\n')  # left by an earlier install
+        result = self.run_choice('boreas', 'post_upgrade')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.on.exists())
+        self.assertFalse(self.modules_load.exists())
+
+        self.off.unlink()
+        self.on.write_text(ryzen.CHOICE_USER)
+        self.cpu('GenuineIntel', 6, 183)  # an explicit "on" is kept, as install.sh keeps it
+        self.run_choice('boreas', 'post_upgrade')
+        self.assertEqual(self.on.read_text(), ryzen.CHOICE_USER)
+        self.assertEqual(self.modules_load.read_text(), 'boreas_smu\n')
+
+    def test_install_and_upgrade_leave_the_hand_over_to_the_user(self):
+        for package in self.PACKAGES:
+            for hook in ('post_install', 'post_upgrade'):
+                with self.subTest(package=package, hook=hook):
+                    self.cpu()
+                    result = self.run_choice(package, hook)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    # no service is masked or started by the package: the window's Enable
+                    # button or `boreas-setup enable` does that, when the user asks
+                    self.assertFalse(self.setup_log.exists())
+        self.assertIn('sudo boreas-setup enable', self.run_choice('boreas').stdout)
+
+    def test_module_is_loaded_after_dkms_built_it_only_where_switched_on(self):
+        text = (REPO / 'packaging/aur/boreas-smu-dkms/PKGBUILD').read_text()
+        hook = re.search(r'/usr/share/libalpm/hooks/(\d+)-boreas-smu\.hook" <<\'HOOK\'\n(.*?)\nHOOK\n',
+                         text, re.S)
+        self.assertIsNotNone(hook)
+        self.assertGreater(int(hook.group(1)), 70)  # 70-dkms-install.hook builds the module
+        body = hook.group(2)
+        self.assertIn('When = PostTransaction', body)
+        self.assertIn('Target = usr/src/boreas-smu-*/dkms.conf', body)
+        command = re.search(r"^Exec = /bin/sh -c '(.*)'$", body, re.M).group(1)
+        calls = self.root / 'calls.log'
+        stub = self.root / 'bin'
+        stub.mkdir()
+        for name in ('modprobe', 'systemctl'):
+            (stub / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {shlex.quote(str(calls))}\n')
+            (stub / name).chmod(0o755)
+        command = command.replace('/etc/', f'{self.root}/etc/').replace('/dev/', f'{self.root}/dev/')
+        env = {'PATH': f"{stub}:{os.environ['PATH']}"}
+
+        def run():
+            calls.unlink(missing_ok=True)
+            result = subprocess.run(['sh', '-c', command], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return calls.read_text() if calls.exists() else ''
+
+        self.assertEqual(run(), '')  # another CPU: boreas wrote no boot entry
+        self.modules_load.parent.mkdir(parents=True)
+        self.modules_load.write_text('boreas_smu\n')
+        self.assertEqual(run(), 'modprobe -q boreas_smu\nsystemctl try-restart boreasd.service\n')
+        (self.root / 'dev').mkdir()
+        (self.root / 'dev/boreas-smu').touch()  # already loaded: boreasd is left running
+        self.assertEqual(run(), '')
+
+    def test_module_package_unloads_a_module_whose_file_is_already_gone(self):
+        script = (REPO / 'packaging/aur/boreas-smu-dkms/boreas-smu-dkms.install').read_text()
+        post_remove = script.split('post_remove() {', 1)[1].split('\n}', 1)[0]
+        commands = [line.strip() for line in post_remove.splitlines() if not line.strip().startswith('#')]
+        self.assertIn('rmmod boreas_smu 2>/dev/null || true', commands)
+        self.assertFalse([c for c in commands if c.startswith('modprobe -r')])
+
+    def test_removal_takes_the_boot_entry_and_keeps_the_choice(self):
+        self.cpu()
+        self.run_choice('boreas')
+        result = self.run_choice('boreas', 'post_remove')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.modules_load.exists())
+        self.assertTrue(self.on.is_file())
+        self.assertFalse((self.root / 'usr/lib/boreas').exists())
+        self.assertTrue((REPO / 'boreas/ryzen.py').is_file())
+
+
 class InstallConfigTests(unittest.TestCase):
     def test_language_config_is_readable_under_restrictive_umask(self):
         text = (REPO / 'install.sh').read_text()

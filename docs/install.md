@@ -77,35 +77,52 @@ Each user can change the language later with the globe button in the window.
 
 ## Arch and CachyOS package
 
-The repository carries PKGBUILDs in `packaging/aur/`. With them pacman owns the files and can remove them again.
-`boreas-git` builds the latest code on `main`:
+Boreas has its own signed pacman repository. The first three commands trust its key, the fourth adds the repository to `/etc/pacman.conf`:
+
+```bash
+curl -O https://yusuf-yonturk.github.io/boreas-repo/boreas.asc
+sudo pacman-key --add boreas.asc
+sudo pacman-key --lsign-key 56E3711BFF6CA4A3C98354812B6971F1FB47207B
+printf '\n[boreas]\nServer = https://yusuf-yonturk.github.io/boreas-repo/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Sy boreas
+```
+
+The package only puts the files in place.
+To hand the laptop to Boreas, open Boreas and choose **Enable Boreas**, or run `sudo boreas-setup enable`. It makes the same service changes as the installer.
+`sudo boreas-setup disable` gives the laptop back.
+After `disable`, Boreas stays off through updates until you run `enable` again.
+
+The package has no in-app update. It updates with the rest of the system: `sudo pacman -Syu`.
+
+To remove it, run `sudo pacman -R boreas boreas-smu-dkms`. This runs the disable step for you. Your settings stay in `/etc/boreas`.
+
+### Building the package yourself
+
+The repository carries PKGBUILDs in `packaging/aur/`. `boreas-git` builds the latest code on `main`:
 
 ```bash
 git clone https://github.com/Yusuf-Yonturk/boreas.git
 cd boreas/packaging/aur/boreas-git
 makepkg -si
-sudo boreas-setup enable
 ```
 
-The package only puts the files in place.
-`sudo boreas-setup enable` hands the laptop to Boreas. It makes the same service changes as the installer.
-`sudo boreas-setup disable` gives the laptop back.
-After `disable`, Boreas stays off through updates until you run `enable` again.
-`sudo pacman -R boreas-git` runs the disable step for you.
-
-The package has no in-app update. To update, run `git pull` in the repository. Then run `makepkg -si` in the same folder again.
+To update, run `git pull` in the repository. Then run `makepkg -si` in the same folder again.
 
 ### The CPU ceiling module as a package
 
-With a package install, the `boreas_smu` kernel module is a package of its own:
+With a package install, the `boreas_smu` kernel module is the package `boreas-smu-dkms`. The Boreas package depends on it.
+Build it first when you build the packages yourself:
 
 ```bash
 cd boreas/packaging/aur/boreas-smu-dkms
 makepkg -si
-sudo modprobe boreas_smu && sudo systemctl try-restart boreasd   # or reboot
 ```
 
-Remove it with `sudo pacman -R boreas-smu-dkms`. More in [cpu-smu.md](cpu-smu.md).
+The module is built for every installed kernel that has its headers.
+Boreas switches it on by itself on the Ryzen CPUs the module knows. On any other CPU the module is never loaded.
+There it is loaded as soon as it is built.
+
+`BOREAS_SMU` has no effect on a package. To keep the module off, create `/etc/boreas/smu-off` and remove `/etc/boreas/smu`. More in [cpu-smu.md](cpu-smu.md).
 
 With Secure Boot on, the module must be signed. See [Secure Boot](cpu-smu.md#secure-boot).
 

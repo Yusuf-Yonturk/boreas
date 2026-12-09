@@ -36,14 +36,26 @@ Then open **Boreas** from the application menu.
 
 The installer masks asusd, supergfxd and power-profiles-daemon. Only one of Boreas and asusctl can run at a time. See [what the installer changes](docs/install.md#what-the-installer-changes).
 
-On Arch or CachyOS you can also [install Boreas as a package](docs/install.md#arch-and-cachyos-package).
-
 On a read-only system such as Fedora Atomic the installer puts Boreas under `/usr/local`.
 `sudo ./install.sh --prefix DIR` picks another place. Only root may be able to write to it. Updates stay in the place you chose.
 
 To remove Boreas, run `sudo ./uninstall.sh`. Your settings stay in `/etc/boreas`.
 
 Full requirements, languages and fonts are in [docs/install.md](docs/install.md).
+
+### Arch, CachyOS and other pacman distributions
+
+```bash
+curl -O https://yusuf-yonturk.github.io/boreas-repo/boreas.asc
+sudo pacman-key --add boreas.asc
+sudo pacman-key --lsign-key 56E3711BFF6CA4A3C98354812B6971F1FB47207B
+printf '\n[boreas]\nServer = https://yusuf-yonturk.github.io/boreas-repo/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Sy boreas
+```
+
+Then open **Boreas** from the application menu and choose **Enable Boreas**.
+
+More in [docs/install.md](docs/install.md#arch-and-cachyos-package).
 
 ## Features
 
@@ -160,7 +172,7 @@ Boreas checks GitHub once a day. When a new release is out, the window shows **U
 To update by hand, run `git pull` and `sudo ./install.sh` in the repository. Then quit and start `boreas` again.
 To turn the check off, use **Check for updates** in the tray menu or set `BOREAS_NO_UPDATE_CHECK=1`.
 
-Package installs have no in-app update. Update them with `git pull` and `makepkg -si`.
+Package installs have no in-app update. They update with the rest of the system: `sudo pacman -Syu`.
 
 The full steps are in [docs/install.md](docs/install.md#updating).
 
