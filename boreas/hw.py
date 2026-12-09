@@ -345,8 +345,31 @@ def set_boost_enabled(on: bool) -> None:
                 raise OSError("boost readback mismatch")
         except OSError as exc:
             errors.append(f"{rel}: {exc}")
+    if on:
+        errors += _lift_max_freq()
     if errors:
         raise OSError("; ".join(errors))
+
+
+def _lift_max_freq() -> list[str]:
+    """Raise scaling_max_freq back to cpuinfo_max_freq on every policy.
+
+    With boost off amd-pstate lowers scaling_max_freq to the base clock; turning boost on again
+    raises cpuinfo_max_freq but leaves scaling_max_freq where it was. Without this, every mode after
+    a boost-off mode (or after a thermal ladder step) stayed at the base clock until a reboot."""
+    errors = []
+    for cpuinfo in sorted(glob.glob(p("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq"))):
+        rel = os.path.dirname(cpuinfo[len(ROOT):]) + "/scaling_max_freq"
+        top, cur = read_int(cpuinfo[len(ROOT):]), read_int(rel)
+        if top is None or cur is None or cur >= top:
+            continue
+        try:
+            write(rel, top)
+            if read_int(rel) != top:
+                raise OSError("scaling_max_freq readback mismatch")
+        except OSError as exc:
+            errors.append(f"{rel}: {exc}")
+    return errors
 
 
 def set_epp(epp: str) -> None:
