@@ -3,8 +3,8 @@
 pkgname=boreas-smu-dkms
 _modname=boreas-smu
 _modver=1  # PACKAGE_VERSION in smu/dkms.conf
-pkgver=0.1.16
-pkgrel=5
+pkgver=0.1.17
+pkgrel=1
 pkgdesc="Boreas hands a mode's CPU temperature target to the Ryzen CPU itself (SMU kernel module, DKMS)"
 arch=('x86_64')
 url="https://github.com/Yusuf-Yonturk/boreas"
@@ -12,7 +12,7 @@ license=('GPL-2.0-only')
 depends=('dkms')
 install=boreas-smu-dkms.install
 source=("boreas-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('9e37499e77b410d12a5417b562417aabacef30dbe7829155eb159ae3f83edc0a')
+sha256sums=('c4d7e4baa043f03e49ba2cb8a3d005e251215a282deae6a9a929e2a52f5f74ed')
 
 package() {
     cd "boreas-$pkgver/smu"
