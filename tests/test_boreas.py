@@ -1184,6 +1184,21 @@ class TestGpu(Base):
             daemon.subprocess.run = orig
         self.assertEqual(len(ran), 1)
 
+    def test_gpu_temp_reads_a_fractional_value(self):
+        # newer NVIDIA drivers print the temperature with decimals ("47.73"), not a whole number
+        put(R + "/sys/bus/pci/devices/0000:01:00.0/vendor", "0x10de")
+        put(R + "/sys/bus/pci/devices/0000:01:00.0/class", "0x030000")
+        put(R + "/sys/bus/pci/devices/0000:01:00.0/power/runtime_status", "active")
+        put(R + "/sys/class/power_supply/ADP0/online", 1)
+        orig = daemon.subprocess.run
+        daemon.subprocess.run = lambda *a, **k: daemon.subprocess.CompletedProcess(a, 0, stdout="47.73\n")
+        try:
+            d = daemon.Daemon(config.Config())
+            d.gpu_temp_cache = (0.0, None)
+            self.assertEqual(d.gpu_temp(), 48)
+        finally:
+            daemon.subprocess.run = orig
+
     def test_gpu_temp_with_cardwire_follows_the_engine_state(self):
         # cardwire backend: the service's status says whether the dGPU is awake. nvidia-smi runs
         # only in the standard policy with the device active; never in eco, never to wake it up

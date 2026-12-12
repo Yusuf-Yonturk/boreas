@@ -654,7 +654,7 @@ class Daemon:
                 r = subprocess.run(["nvidia-smi", "--query-gpu=temperature.gpu",
                                     "--format=csv,noheader,nounits"],
                                    capture_output=True, text=True, timeout=3)
-                val = int(r.stdout.strip().splitlines()[0])
+                val = round(float(r.stdout.strip().splitlines()[0]))  # newer drivers print decimals
             except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
                 pass
         self.gpu_temp_cache = (time.monotonic(), val)
