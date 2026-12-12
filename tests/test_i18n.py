@@ -411,7 +411,7 @@ class TestNoLongDashes(unittest.TestCase):
         for base, dirs, files in os.walk(ROOT):
             dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "target")]
             for name in files:
-                if name.endswith((".png", ".svg", ".pyc", ".log", ".txt")) or name == "LICENSE":
+                if name.endswith((".png", ".gif", ".jpg", ".svg", ".pyc", ".log", ".txt")) or name == "LICENSE":
                     continue
                 path = os.path.join(base, name)
                 with open(path, encoding="utf-8", errors="ignore") as fh:
