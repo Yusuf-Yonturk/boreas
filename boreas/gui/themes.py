@@ -8,7 +8,7 @@ DARK = dict(
     seg="#2a2b2f", segBorder="#37383d", segOn="#4a4b51", segOnText="#ffffff", segText="#d6d6da",
     input="#232428", inputBorder="#3b3c41", hover="#2d2e33", track="#4a4b50", swOff="#4a4b50",
     checkBg="#5a5b60", navOn="#1e3556", navOnText="#f2f2f4", fill="#2F74D0", blue="#2F7CF6",
-    cpu="#ffffff", gpu="#ffffff", mid="#ffffff", grid="#36373c",
+    cpu="#adaeb6", gpu="#adaeb6", mid="#adaeb6", grid="#36373c",
     onAccent="#ffffff", knob="#ffffff", handle="#ffffff", handleBorder="rgba(0,0,0,0.18)",
     primaryHover="#ffffff", link="#2F7CF6", onPrimary="#1c1d20",
     primary="#e2e3e8",  # the Apply button: off-white on the dark theme, the accent everywhere else
