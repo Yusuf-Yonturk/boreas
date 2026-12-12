@@ -56,7 +56,8 @@ class TestThemes(unittest.TestCase):
                 merged = palette_for(theme_id)
                 self.assertEqual(merged["name"], theme_id)
                 for token in base.keys() - {"name"}:
-                    fallback = merged["onAccent"] if token == "onPrimary" else base[token]
+                    fallback = (merged["onAccent"] if token == "onPrimary" else
+                                merged["blue"] if token == "primary" else base[token])  # the button is the accent
                     self.assertEqual(merged[token], spec["palette"].get(token, fallback))
 
     def test_scenic_themes_have_a_painted_background(self):
@@ -219,7 +220,16 @@ class TestThemes(unittest.TestCase):
 
     def test_builtin_style_has_no_theme_options(self):
         defaults = dict(onAccent="#ffffff", knob="#ffffff", handle="#ffffff",
-                        handleBorder="rgba(0,0,0,0.18)", primaryHover="#4a8ef8", link="#2F7CF6")
+                        handleBorder="rgba(0,0,0,0.18)", link="#2F7CF6")
+        # the Apply button: the accent blue on the light theme, off-white with dark text on the dark one
+        self.assertEqual((common.LIGHT.get("primary"), common.LIGHT["primaryHover"], common.LIGHT["onPrimary"]),
+                         (None, "#4a8ef8", "#ffffff"))
+        self.assertEqual((common.DARK["primary"], common.DARK["primaryHover"], common.DARK["onPrimary"]),
+                         ("#e2e3e8", "#ffffff", "#1c1d20"))
+        self.assertIn("QPushButton#primary { background:#e2e3e8;", common.build_style(common.DARK))
+        self.assertIn(f"QPushButton#primary {{ background:{common.LIGHT['blue']};", common.build_style(common.LIGHT))
+        nord = palette_for("nord")                       # a named theme keeps its own accent on the button
+        self.assertIn(f"QPushButton#primary {{ background:{nord['blue']};", common.build_style(nord))
         for palette in (common.LIGHT, common.DARK):
             with self.subTest(theme=palette["name"]):
                 style = common.build_style(palette)

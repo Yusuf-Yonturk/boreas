@@ -828,7 +828,12 @@ class MainWindow(QWidget, KeyboardLighting):
             parts.append(f"CPU {t['cpu']}°")
         if fans:
             parts.append(" / ".join(str(v) for v in fans.values()) + " rpm")
-        self.perf_info.setText(" · ".join(parts))
+        # with a GPU card below, that card shows the GPU fan: this line keeps the others
+        own = {k: v for k, v in fans.items() if k != "gpu"} if s.get("gpu") else fans
+        main_parts = parts[:1] if "cpu" in t else []
+        if own:
+            main_parts.append(" / ".join(str(v) for v in own.values()) + " rpm")
+        self.perf_info.setText(" · ".join(main_parts))
         self.live_info.setText(" · ".join(parts))
         self.live_info.setVisible(self.page == "fan" and bool(parts))
         saved = _("saved for AC") if s["ac"] else _("saved for battery")
@@ -909,7 +914,11 @@ class MainWindow(QWidget, KeyboardLighting):
                     text += " · " + summary
             self.gpu_label.setText(text)
             self.gpu_label.setToolTip(tip)
-            self.gpu_info.setText(f"GPU {t['gpu']}°" if "gpu" in t else (g.get("dgpu_runtime") or ""))
+            # awake: its temperature; asleep: the state (asking would wake it). Its own fan either way
+            gpu_parts = [f"GPU {t['gpu']}°" if "gpu" in t else (g.get("dgpu_runtime") or "")]
+            if fans.get("gpu") is not None:
+                gpu_parts.append(f"{fans['gpu']} rpm")
+            self.gpu_info.setText(" · ".join(x for x in gpu_parts if x))
             visible = 0
             for b in self.gpu_backend_seg.buttons():
                 key = b.property("key")

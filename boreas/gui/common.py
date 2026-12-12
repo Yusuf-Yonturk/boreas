@@ -168,7 +168,7 @@ QPushButton {{ background:{p['input']}; border:{border}px solid {p['inputBorder'
 {both('QPushButton#btn')} {{ background:{p['input']}; border:{border}px solid {p['inputBorder']}; border-radius:{radius(u(8))}px; padding:0 {u(14)}px; font-size:{fs(15)}px; min-height:{uv(36)}px; }}
 {both('QPushButton#btn:hover')} {{ background:{p['hover']}; }}
 {both('QPushButton#btn:disabled')} {{ color:{p['dim']}; background:transparent; }}
-QPushButton#primary {{ background:{p['blue']}; border:none; color:{p['onPrimary']}; font-size:{fs(16, 13)}px; font-weight:500; border-radius:{radius(u(8))}px; }}
+QPushButton#primary {{ background:{p.get('primary', p['blue'])}; border:none; color:{p['onPrimary']}; font-size:{fs(16, 13)}px; font-weight:500; border-radius:{radius(u(8))}px; }}
 QPushButton#primary:hover {{ background:{p['primaryHover']}; }}
 QPushButton#primary:disabled {{ background:{p['swOff']}; }}
 QPushButton#exit {{ background:{p['input']}; border:{border}px solid {p['inputBorder']}; border-radius:{radius(u(8))}px; padding:0 {u(20)}px; font-size:{fs(15)}px; }}

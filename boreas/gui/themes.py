@@ -10,14 +10,15 @@ DARK = dict(
     checkBg="#5a5b60", navOn="#1e3556", navOnText="#f2f2f4", fill="#2F74D0", blue="#2F7CF6",
     cpu="#ffffff", gpu="#ffffff", mid="#ffffff", grid="#36373c",
     onAccent="#ffffff", knob="#ffffff", handle="#ffffff", handleBorder="rgba(0,0,0,0.18)",
-    primaryHover="#4a8ef8", link="#2F7CF6", onPrimary="#ffffff",
+    primaryHover="#ffffff", link="#2F7CF6", onPrimary="#1c1d20",
+    primary="#e2e3e8",  # the Apply button: off-white on the dark theme, the accent everywhere else
 )
 LIGHT = dict(
     name="light", win="#f7f7f8", card="#ffffff", border="#e6e6ea", text="#1d1d1f", dim="#6e6e73",
     seg="#f1f1f4", segBorder="#e3e3e8", segOn="#ffffff", segOnText="#1d1d1f", segText="#2c2c30",
     input="#ffffff", inputBorder="#d9d9de", hover="#f1f1f4", track="#dcdce1", swOff="#d6d6db",
     checkBg="#c4c4c9", navOn="#dce6f8", navOnText="#2F6FD6", fill="#2F74D0", blue="#2F7CF6",
-    cpu="#1d1d1f", gpu="#1d1d1f", mid="#1d1d1f", grid="#e6e6ea",
+    cpu="#6f7078", gpu="#6f7078", mid="#6f7078", grid="#e6e6ea",
     onAccent="#ffffff", knob="#ffffff", handle="#ffffff", handleBorder="rgba(0,0,0,0.18)",
     primaryHover="#4a8ef8", link="#2F7CF6", onPrimary="#ffffff",
 )
@@ -829,6 +830,8 @@ def palette_for(theme_id: str) -> dict:
     palette = {**base, **spec["palette"], "name": theme_id}
     if "onPrimary" not in spec["palette"]:  # text on the primary button follows the accent text unless set
         palette["onPrimary"] = palette["onAccent"]
+    if "primary" not in spec["palette"]:  # the primary button is the accent unless a theme names its own
+        palette["primary"] = palette["blue"]
     palette["_shape"] = deepcopy(spec.get("shape", {}))
     palette["_bg"] = spec.get("bg", palette["win"])
     return palette

@@ -1241,6 +1241,22 @@ class TestHeldSelection(CardwireIsolation):
         self.assertFalse(w.live_info.isHidden())
         self.assertEqual(w.live_info.text(), "CPU 70° · 2000 / 2100 rpm")
 
+    def test_gpu_card_shows_its_temperature_and_fan(self):
+        w = self.w
+        gpu = {"mode": "standard", "has_mux": True, "has_eco": True, "pending_reboot": False,
+               "dgpu_runtime": "active"}
+        w.status = {**self.STATUS, "gpu": gpu, "temps": {"cpu": 70, "gpu": 49}, "fans": {"cpu": 2000, "gpu": 2100}}
+        w.render()
+        self.assertEqual(w.gpu_info.text(), "GPU 49° · 2100 rpm")
+        self.assertEqual(w.perf_info.text(), "CPU 70° · 2000 rpm")   # the GPU fan is on its own card
+        w.status = {**self.STATUS, "gpu": {**gpu, "dgpu_runtime": "suspended"}, "temps": {"cpu": 70},
+                    "fans": {"cpu": 2000, "gpu": 2100}}
+        w.render()                                       # asleep: no temperature is asked for, the state is shown
+        self.assertEqual(w.gpu_info.text(), "suspended · 2100 rpm")
+        w.status = {**self.STATUS, "temps": {"cpu": 70}, "fans": {"cpu": 2000, "gpu": 2100}}
+        w.render()                                       # no GPU card: both fans stay on the first line
+        self.assertEqual(w.perf_info.text(), "CPU 70° · 2000 / 2100 rpm")
+
     def test_main_card_shows_limited(self):
         w = self.w
         from boreas.gui.common import Hold
