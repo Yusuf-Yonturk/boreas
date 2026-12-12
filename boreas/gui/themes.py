@@ -8,7 +8,7 @@ DARK = dict(
     seg="#2a2b2f", segBorder="#37383d", segOn="#4a4b51", segOnText="#ffffff", segText="#d6d6da",
     input="#232428", inputBorder="#3b3c41", hover="#2d2e33", track="#4a4b50", swOff="#4a4b50",
     checkBg="#5a5b60", navOn="#1e3556", navOnText="#f2f2f4", fill="#2F74D0", blue="#2F7CF6",
-    cpu="#3A86F7", gpu="#F0604A", mid="#E5B84B", grid="#36373c",
+    cpu="#ffffff", gpu="#ffffff", mid="#ffffff", grid="#36373c",
     onAccent="#ffffff", knob="#ffffff", handle="#ffffff", handleBorder="rgba(0,0,0,0.18)",
     primaryHover="#4a8ef8", link="#2F7CF6", onPrimary="#ffffff",
 )
@@ -17,7 +17,7 @@ LIGHT = dict(
     seg="#f1f1f4", segBorder="#e3e3e8", segOn="#ffffff", segOnText="#1d1d1f", segText="#2c2c30",
     input="#ffffff", inputBorder="#d9d9de", hover="#f1f1f4", track="#dcdce1", swOff="#d6d6db",
     checkBg="#c4c4c9", navOn="#dce6f8", navOnText="#2F6FD6", fill="#2F74D0", blue="#2F7CF6",
-    cpu="#2F7CF6", gpu="#F25C45", mid="#D49A00", grid="#e6e6ea",
+    cpu="#1d1d1f", gpu="#1d1d1f", mid="#1d1d1f", grid="#e6e6ea",
     onAccent="#ffffff", knob="#ffffff", handle="#ffffff", handleBorder="rgba(0,0,0,0.18)",
     primaryHover="#4a8ef8", link="#2F7CF6", onPrimary="#ffffff",
 )
