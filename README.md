@@ -77,6 +77,8 @@ More in [docs/install.md](docs/install.md#arch-and-cachyos-package).
 
 The full table and the list of what is not done yet are in [docs/features.md](docs/features.md).
 
+Guides: [Armoury Crate on Linux: what works and what does not](https://yusufyonturk.com/boreas/guides/armoury-crate-linux/) · [Custom fan curves on ASUS laptops](https://yusufyonturk.com/boreas/guides/asus-fan-curve-linux/)
+
 ## Themes
 
 ![The Boreas window in its 60 themes, side by side](docs/themes-wall.jpg)

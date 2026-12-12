@@ -77,6 +77,8 @@ Ayrıntılar [docs/install.md](docs/install.md#arch-and-cachyos-package) dosyas�
 
 Tam tablo ve henüz olmayanların listesi [docs/features.md](docs/features.md) dosyasında.
 
+Rehberler: [Linux'ta Armoury Crate: neler çalışır, neler çalışmaz](https://yusufyonturk.com/boreas/rehber/armoury-crate-linux/) · [ASUS dizüstünde fan eğrisi](https://yusufyonturk.com/boreas/rehber/asus-fan-egrisi-linux/)
+
 ## Temalar
 
 ![Boreas penceresi 60 temasıyla, yan yana](docs/themes-wall.tr.jpg)
