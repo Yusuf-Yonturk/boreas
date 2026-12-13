@@ -7580,10 +7580,11 @@ class TestUpdateChannel(InfoWindowBase):
                 patch.object(A, "run_async", lambda fn, cb: jobs.append((fn, cb))):
             self.w.set_update_channel("beta")
             self.w.set_update_channel("stable")
-        beta_fn, beta_cb = jobs[0]
-        stable_fn, stable_cb = jobs[1]
-        stable_cb(stable_fn())
-        beta_cb(beta_fn())                   # the beta answer comes last
+            # the jobs run inside the patch: outside it they would ask GitHub itself
+            beta_fn, beta_cb = jobs[0]
+            stable_fn, stable_cb = jobs[1]
+            stable_cb(stable_fn())
+            beta_cb(beta_fn())               # the beta answer comes last
         self.assertEqual(self.w._update_channel(), "stable")
         self.assertEqual(self.w.update_version, "")
 
