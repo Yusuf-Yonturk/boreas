@@ -1569,6 +1569,9 @@ class TestSettingsPages(CardwireIsolation):
                 self.assertTrue(nav.act(action))
             qa.processEvents()
 
+        # a focus chain from the tab straight into its page (as Qt built it on the CI runner) must not matter
+        from PySide6.QtWidgets import QWidget
+        QWidget.setTabOrder(sw.tab_buttons["automation"], sw.pages["automation"][0])
         sw.tab_buttons["automation"].setFocus(Qt.TabFocusReason)
         qa.processEvents()
         act("right")                                          # to the next tab

@@ -327,12 +327,35 @@ class GamepadNav(QObject):
             widget = QApplication.focusWidget()
             if action in ("up", "down", "left", "right") or widget is None:
                 return True
+        if action in ("left", "right") and isinstance(widget, QAbstractButton) and self._step_row(widget, action):
+            return True
         key = key_for(action, widget)
         if key is None:
             return False
         modifiers = Qt.ShiftModifier if key == Qt.Key_Backtab else Qt.NoModifier
         for kind in (QEvent.KeyPress, QEvent.KeyRelease):
             QApplication.postEvent(widget, QKeyEvent(kind, key, modifiers))
+        return True
+
+
+    @staticmethod
+    def _step_row(button, action: str) -> bool:
+        """Move to the neighbour in a row of buttons (tabs, segmented choices) directly, in screen order.
+
+        A Tab key would follow the focus chain, which Qt builds differently per platform and style: on
+        some it went from a tab into the page. At either end of the row the key is used after all."""
+        parent = button.parentWidget()
+        if parent is None:
+            return False
+        row = [b for b in parent.findChildren(QAbstractButton, options=Qt.FindDirectChildrenOnly)
+               if b.isVisible() and b.isEnabled() and b.focusPolicy() & Qt.TabFocus]
+        if button not in row:
+            return False
+        row.sort(key=lambda b: (b.y(), b.x()))
+        i = row.index(button) + (1 if action == "right" else -1)
+        if not 0 <= i < len(row):
+            return False
+        row[i].setFocus(Qt.TabFocusReason if action == "right" else Qt.BacktabFocusReason)
         return True
 
 
