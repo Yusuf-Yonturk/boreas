@@ -342,13 +342,15 @@ class GamepadNav(QObject):
     def _step_row(button, action: str) -> bool:
         """Move to the neighbour in a row of buttons (tabs, segmented choices) directly, in screen order.
 
-        A Tab key would follow the focus chain, which Qt builds differently per platform and style: on
-        some it went from a tab into the page. At either end of the row the key is used after all."""
+        A Tab key would follow the focus chain, and Qt 6.11 and older leave the unchecked tabs out of it, so
+        Tab went from a tab into the page. At either end of the row the key is used after all."""
         parent = button.parentWidget()
         if parent is None:
             return False
+        # any focusable button: Qt 6.11 and older take Tab focus from the unchecked buttons of an exclusive
+        # group (the tabs), so the Tab key skipped them and the row has to be walked here
         row = [b for b in parent.findChildren(QAbstractButton, options=Qt.FindDirectChildrenOnly)
-               if b.isVisible() and b.isEnabled() and b.focusPolicy() & Qt.TabFocus]
+               if b.isVisible() and b.isEnabled() and b.focusPolicy() != Qt.NoFocus]
         if button not in row:
             return False
         row.sort(key=lambda b: (b.y(), b.x()))
