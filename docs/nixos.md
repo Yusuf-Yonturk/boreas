@@ -24,6 +24,9 @@ Add the flake to your system flake and import the module:
 }
 ```
 
+This follows the main branch. To stay on a release, put its tag in the address, for example
+`inputs.boreas.url = "github:Yusuf-Yonturk/boreas/v0.1.18";`, and change the tag when a new release comes out.
+
 Then switch Boreas on in `configuration.nix`:
 
 ```nix
@@ -62,7 +65,7 @@ GNOME and KDE Plasma turn power-profiles-daemon on by default, so the last line 
 
 ## Not supported
 
-- The in-app update. Update Boreas with `nix flake update boreas` and `nixos-rebuild switch`.
+- The in-app update. Update Boreas with `nix flake update boreas` and `nixos-rebuild switch`; with a release tag in the address, change the tag first.
 - `boreas-setup` and the **Enable Boreas** prompt. The module does their work.
 - `install.sh` and `uninstall.sh`. To remove Boreas, take the module out and rebuild. Your settings stay in `/etc/boreas`.
 
