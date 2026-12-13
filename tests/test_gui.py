@@ -1,6 +1,7 @@
 """UI tests (headless): python3 -m unittest discover -s tests"""
 
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -12,6 +13,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # do not connect to the real service: a path in a private folder, where no socket exists
 os.environ.setdefault("BOREAS_SOCKET", os.path.join(tempfile.mkdtemp(prefix="boreas-nosock-"), "sock"))
 os.environ["BOREAS_NO_UPDATE_CHECK"] = "1"  # the tests stay offline
+# a private config folder: no test reads or writes the real user settings (the refresh rate is migrated into them)
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="boreas-config-")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from PySide6.QtCore import QEvent, QRect, QSettings, QThreadPool, QTimer, Qt  # noqa: E402
@@ -27,6 +30,13 @@ except ImportError:
 from boreas.gui import app as A  # noqa: E402
 from boreas.gui import lighting as L  # noqa: E402
 from boreas.gui import profile as G  # noqa: E402
+from boreas.gui import settings as S  # noqa: E402
+from boreas.gui import brightness as BR  # noqa: E402
+from boreas.gui import sessionactions as SA  # noqa: E402
+
+# hermetic: no test asks the desktop's powerdevil; the brightness tests give their own answers
+REAL_BUSCTL = BR._busctl
+BR._busctl = lambda *args: None
 
 i18n.set_language("tr")  # tested with the Turkish texts, which tests the translation as well
 
@@ -95,6 +105,12 @@ class FakeSettings:
 
     def sync(self):
         pass
+
+
+def on_page(sw, widget) -> bool:
+    """The Settings window shows widget on its own page (whichever page is selected now)."""
+    scroll = next(scroll for scroll, _content in sw.pages.values() if scroll.isAncestorOf(widget))
+    return widget.isVisibleTo(scroll)
 
 
 SPL = {"current": 55, "min": 30, "max": 130, "default": 120, "choices": None}
@@ -524,12 +540,23 @@ class TestPanels(CardwireIsolation):
         f.show()
         qa.processEvents()
         spl, target = f.sliders["ppt_pl1_spl"], f.cpu_temp
-        left = lambda w: w.mapTo(f, w.rect().topLeft()).x()  # noqa: E731
+        # the selectors are on the Processor tab, the targets and limits on the Power tab
         for cb in (f.cpu_boost_cb, f.cpu_governor_cb):
-            self.assertEqual(left(cb), left(spl.slider))  # the combo boxes start where the grooves start
+            self.assertTrue(f.tab_pages["processor"].isAncestorOf(cb))
+        for w in (spl, target, f.sliders["nv_temp_target"], f.power_apply):
+            self.assertTrue(f.tab_pages["power"].isAncestorOf(w))
+        left = lambda w, key: w.mapTo(f.tab_pages[key], w.rect().topLeft()).x()  # noqa: E731
+        f._select_tab("power")
+        qa.processEvents()
+        groove = left(spl.slider, "power")
+        f._select_tab("processor")
+        qa.processEvents()
+        for cb in (f.cpu_boost_cb, f.cpu_governor_cb):
+            self.assertEqual(left(cb, "processor"), groove)  # the combo boxes start where the grooves start
+        f._select_tab("power")
+        qa.processEvents()
         top = lambda w: w.mapTo(f, w.rect().topLeft()).y()  # noqa: E731
-        self.assertLess(top(f.cpu_governor_cb), top(target))  # selectors, temperature targets, then power
-        self.assertLess(top(target), top(f.sliders["nv_temp_target"]))
+        self.assertLess(top(target), top(f.sliders["nv_temp_target"]))  # temperature targets, then power
         self.assertLess(top(f.power_apply), top(f.sliders["nv_temp_target"]))
         # the switch sits above the limits it applies, and they are idle while it is off
         self.assertLess(f.power_apply.mapTo(f, f.power_apply.rect().topLeft()).y(),
@@ -819,6 +846,10 @@ class TestPanels(CardwireIsolation):
         w.settings = FakeSettings()
         self.assertEqual(len(w.lang_menu.actions()), len(i18n.LANGUAGES))
         self.assertEqual([a.text() for a in w.lang_menu.actions() if a.isChecked()], ["Türkçe"])
+        # with 38 languages the menu scrolls rather than running off a short screen
+        from PySide6.QtWidgets import QStyle
+        w.lang_menu.ensurePolished()
+        self.assertEqual(w.lang_menu.style().styleHint(QStyle.SH_Menu_Scrollable, None, w.lang_menu), 1)
         calls = []
         with patch.object(A.os, "execv", lambda exe, args: calls.append(args)), \
                 patch.object(A.sys, "argv", ["/usr/bin/boreas", "--hidden"]):
@@ -854,7 +885,7 @@ class TestPanels(CardwireIsolation):
 
 
     def test_display_card_is_hidden_when_it_has_nothing_to_show(self):
-        # GNOME has no kscreen-doctor and many TUF panels have no overdrive: no empty card.
+        # No supported display tool and many TUF panels have no overdrive: no empty card.
         w = self.w
         od = {"current": 1, "min": None, "max": None, "default": None, "choices": [0, 1]}
         w.status = {**TestHeldSelection.STATUS, "attrs": {}}
@@ -877,6 +908,693 @@ class TestPanels(CardwireIsolation):
         w.render()
         self.assertFalse(w.screen_card.isHidden())
         self.assertTrue(w.screen_div.isHidden())
+
+
+class TestTuningCard(CardwireIsolation):
+    LIMITS = {"stapm_w": {"min": 30, "max": 130, "unit": "W"}, "ppt_slow_w": {"min": 65, "max": 130, "unit": "W"},
+              "ppt_fast_w": {"min": 65, "max": 130, "unit": "W"}, "stapm_time_s": {"min": 1, "max": 3600, "unit": "s"},
+              "slow_time_s": {"min": 1, "max": 1000, "unit": "s"}, "tdc_a": {"min": 20, "max": 150, "unit": "A"}}
+    ENTRY = {"fans_apply": False, "power_apply": False, "ppt": {}, "nv": {}}
+
+    def setUp(self):
+        super().setUp()
+        self.w = A.MainWindow()
+        self.w.busy = True
+        self.w.status = {"mode": 0, "fan_curves": [], "attrs": {"ppt_pl1_spl": SPL},
+                         "modes": [{"id": 0, "name": "Dengeli", "base": 0, "builtin": True}]}
+        self.sent = []
+        self.w.call = lambda cmd, **kw: self.sent.append((cmd, kw)) or (
+            {"mode": dict(self.ENTRY)} if cmd == "get_mode" else {})
+        for target in ("boreas.gui.fans.run_async", "boreas.gui.tuning.run_async"):
+            p = patch(target, lambda fn, done=None: done(fn()) if done else fn())
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch.object(self.w, "refresh", lambda *a: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def tearDown(self):
+        self.w.quitting = True
+        self.w.tray.hide()
+
+    def tuning(self, **kw):
+        t = {"supported": True, "enabled": True, "limits": self.LIMITS, "applied": {}, "unrestored": {},
+             "error": "", "suspended": "", "caps": ["limits", "co"],
+             "co": {"supported": True, "min": -30, "max": 0, "applied": None, "readback": None}}
+        t.update(kw)
+        return t
+
+    def page(self, tuning, entry=None):
+        self.w.status["tuning"] = tuning
+        f = A.FansWindow(self.w)
+        f._show_entry({"mode": {**self.ENTRY, **(entry or {})}})
+        return f, f.tuning_card
+
+    def apply_data(self, f):
+        self.sent.clear()
+        f._apply()
+        return next(kw["data"] for cmd, kw in self.sent if cmd == "update_mode")
+
+    def test_hidden_where_not_supported(self):
+        for tuning in (None, {"supported": False, "enabled": False}):
+            f, card = self.page(tuning)
+            self.assertFalse(card.isVisibleTo(f.tab_pages["processor"]))
+            self.assertNotIn("smu_limits", self.apply_data(f))
+
+    def test_off_state_shows_only_the_enable_button_and_asks_first(self):
+        f, card = self.page(self.tuning(enabled=False))
+        self.assertTrue(card.isVisibleTo(f.tab_pages["processor"]))  # shown on its tab
+        self.assertTrue(card.off_box.isVisibleTo(card))
+        self.assertFalse(card.on_box.isVisibleTo(card))
+        self.assertEqual(card.enable_btn.text(), "CPU ayarını aç")
+        self.assertNotIn("co_all", self.apply_data(f))  # stored values stay while it is off
+        with patch("boreas.gui.tuning.QMessageBox.question", return_value=A.QMessageBox.No) as ask:
+            card.enable_btn.click()
+        self.assertIn("doğrudan işlemciye yazılır", ask.call_args.args[2])
+        self.assertNotIn("tuning_enable", [c for c, _ in self.sent])
+        with patch("boreas.gui.tuning.QMessageBox.question", return_value=A.QMessageBox.Yes):
+            card.enable_btn.click()
+        self.assertIn(("tuning_enable", {"enabled": True}), self.sent)
+
+    def test_sliders_follow_the_mode_and_default_is_not_sent(self):
+        f, card = self.page(self.tuning(), {"smu_limits": {"stapm_w": 70, "tdc_a": 100}, "co_all": None})
+        self.assertEqual(len(card.sliders), len(self.LIMITS))
+        self.assertEqual(card.sliders["stapm_w"].slider.value(), 70)
+        self.assertEqual(card.sliders["ppt_fast_w"].value.text(), "Varsayılan")
+        self.assertEqual(card.co.value.text(), "Varsayılan")
+        data = self.apply_data(f)
+        self.assertEqual((data["smu_limits"], data["co_all"]), ({"stapm_w": 70, "tdc_a": 100}, None))
+        card.sliders["ppt_slow_w"].slider.setValue(85)
+        self.assertTrue(f.unsaved)
+        self.assertEqual(self.apply_data(f)["smu_limits"], {"stapm_w": 70, "ppt_slow_w": 85, "tdc_a": 100})
+
+    def test_only_offered_limits_are_shown(self):
+        f, card = self.page(self.tuning(limits={"stapm_w": self.LIMITS["stapm_w"]}),
+                            {"smu_limits": {"stapm_w": 70}})
+        self.assertTrue(card.sliders["stapm_w"].isVisibleTo(card))
+        self.assertFalse(card.sliders["tdc_a"].isVisibleTo(card))
+
+    def test_co_below_zero_asks_once(self):
+        f, card = self.page(self.tuning())
+        with patch("boreas.gui.tuning.QMessageBox.question", return_value=A.QMessageBox.No) as ask:
+            card.co.slider.setValue(-5)
+        ask.assert_called_once()
+        self.assertEqual(card.co.slider.value(), 0)  # snapped back
+        self.assertIsNone(self.apply_data(f)["co_all"])
+        with patch("boreas.gui.tuning.QMessageBox.question", return_value=A.QMessageBox.Yes) as ask:
+            card.co.slider.setValue(-5)
+            card.co.slider.setValue(-8)
+        ask.assert_called_once()  # not again in this session
+        self.assertEqual(self.apply_data(f)["co_all"], -8)
+        f._show_entry({"mode": {**self.ENTRY, "co_all": -12}})  # loading a mode never asks
+        self.assertEqual(card.co.slider.value(), -12)
+
+    def test_co_block_hidden_without_caps(self):
+        f, card = self.page(self.tuning(co={"supported": False}))
+        self.assertFalse(card.co_box.isVisibleTo(card))
+        self.assertIsNone(self.apply_data(f)["co_all"])
+
+    def test_reset_sends_defaults_for_the_mode_on_the_page(self):
+        f, card = self.page(self.tuning(), {"smu_limits": {"stapm_w": 70}, "co_all": -10})
+        card.reset_btn.click()
+        self.assertIn(("update_mode", {"mode": 0, "data": {"smu_limits": {}, "co_all": None}}), self.sent)
+        self.assertEqual(card.sliders["stapm_w"].value.text(), "Varsayılan")
+        self.assertEqual(card.co.slider.value(), 0)
+
+    def test_paused_state_offers_turn_on_again(self):
+        from boreas import tuning
+        f, card = self.page(self.tuning(suspended=tuning.SUSPENDED))
+        self.assertTrue(card.paused_box.isVisibleTo(card))
+        self.assertIn("Son açılış tamamlanmadığı", card.paused_text.text())
+        card.resume_btn.click()
+        self.assertIn(("tuning_resume", {}), self.sent)
+
+    def test_applied_readback_error_and_turn_off(self):
+        f, card = self.page(self.tuning())
+        f.render_cpu_temp(None, 0)
+        self.assertFalse(card.applied_text.isVisibleTo(card))
+        self.w.status["tuning"] = self.tuning(
+            applied={"stapm_w": 70}, unrestored={"tdc_a": 100}, error="The CPU did not take the Curve Optimizer offset",
+            co={"supported": True, "readback": {"ccd0": -10, "ccd1": -10}})
+        f.render_cpu_temp(None, 0)
+        self.assertEqual(card.applied_text.text(), "Uygulandı: Sürekli güç (STAPM) 70 W")
+        self.assertIn("yeniden başlatmaya kadar", card.unrestored_text.text())
+        self.assertEqual(card.readback_text.text(), "İşlemciden okunan: -10 / -10")
+        self.assertEqual(card.error_text.text(), "İşlemci Curve Optimizer farkını kabul etmedi")
+        card.off_btn.click()
+        self.assertIn(("tuning_enable", {"enabled": False}), self.sent)
+
+    def test_a_refused_enable_is_seen_while_the_card_is_off(self):
+        from boreas import tuning
+        f, card = self.page(self.tuning(enabled=False))
+
+        def refuse(cmd, **kw):
+            raise ValueError(tuning.NOT_SUPPORTED)
+
+        def run_async(fn, done=None):
+            try:
+                r = fn()
+            except Exception as e:  # what the real run_async hands over
+                r = e
+            if done:
+                done(r)
+        self.w.call = refuse
+        with patch("boreas.gui.tuning.run_async", run_async), \
+                patch("boreas.gui.tuning.QMessageBox.question", return_value=A.QMessageBox.Yes):
+            card.enable_btn.click()
+        self.assertTrue(card.error_text.isVisibleTo(card))
+        self.assertEqual(card.error_text.text(), "CPU ayarı bu cihazda desteklenmiyor")
+        card.render(self.tuning(enabled=False))  # the refresh after the request keeps it
+        self.assertTrue(card.error_text.isVisibleTo(card))
+        self.w.call = lambda cmd, **kw: {}
+        with patch("boreas.gui.tuning.run_async", run_async), \
+                patch("boreas.gui.tuning.QMessageBox.question", return_value=A.QMessageBox.Yes):
+            card.enable_btn.click()
+        card.render(self.tuning())
+        self.assertFalse(card.error_text.isVisibleTo(card))  # a request that went through clears it
+
+    def test_too_old_module_says_so(self):
+        f, card = self.page({"supported": False, "enabled": False, "module_old": True})
+        self.assertTrue(card.isVisibleTo(f.tab_pages["processor"]))
+        self.assertTrue(card.old_text.isVisibleTo(card))
+        self.assertIn("Bilgisayarı yeniden başlatın", card.old_text.text())
+        for box in (card.off_box, card.on_box, card.paused_box, card.error_text):
+            self.assertFalse(box.isVisibleTo(card))
+        f, card = self.page(self.tuning())
+        self.assertFalse(card.old_text.isVisibleTo(card))
+
+
+class TestFansTabs(CardwireIsolation):
+    """The Fans and power page: the mode and its command on top, four tabs under it, one Apply for all."""
+
+    ENTRY = {"fans_apply": False, "power_apply": False, "ppt": {}, "nv": {}, "battery": None,
+             "gpu_apply": False, "gpu_tune": {}}
+    GPU_TUNE = {"supported": True, "awake": False, "name": "RTX 4060", "driver": "620", "error": "",
+                "blocked": False, "core_offset": {"min": -250, "max": 250, "current": 0},
+                "power_limit": {"supported": False}, "caps": {"core": 250, "mem": 500}}
+
+    def setUp(self):
+        super().setUp()
+        self.w = A.MainWindow()
+        self.w.busy = True
+        self.w.status = {"mode": 0, "fan_curves": ["cpu"], "attrs": {"ppt_pl1_spl": SPL},
+                         "cpu_governors": ["default", "powersave"],
+                         "modes": [{"id": 0, "name": "Dengeli", "base": 0, "builtin": True}]}
+        self.sent = []
+        self.w.call = lambda cmd, **kw: self.sent.append((cmd, kw)) or (
+            {"mode": dict(self.ENTRY)} if cmd == "get_mode" else {"curve": list(range(16))})
+        for target in ("boreas.gui.fans.run_async", "boreas.gui.tuning.run_async", "boreas.gui.gpu_panel.run_async"):
+            p = patch(target, lambda fn, done=None: done(fn()) if done else fn())
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch.object(self.w, "refresh", lambda *a: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def tearDown(self):
+        self.w.quitting = True
+        self.w.tray.hide()
+
+    def test_tabs_in_order_with_their_names(self):
+        f = A.FansWindow(self.w)
+        self.assertEqual([key for key, _label in sys.modules[A.FansWindow.__module__].TABS], ["fans", "power", "processor", "gpu"])
+        self.assertEqual([f.tab_buttons[key].text() for key, _label in sys.modules[A.FansWindow.__module__].TABS],
+                         ["Fanlar", "Güç", "İşlemci", "Ekran kartı"])
+        self.assertEqual(f.tab, "fans")                      # the first tab is shown first
+        self.assertIs(f.tab_stack.currentWidget(), f.tab_pages["fans"])
+        f.tab_buttons["processor"].click()
+        self.assertEqual(f.tab, "processor")
+        self.assertIs(f.tab_stack.currentWidget(), f.tab_pages["processor"])
+        self.assertTrue(f.tab_buttons["processor"].isChecked())
+        self.assertFalse(f.tab_buttons["fans"].isChecked())
+
+    def test_each_control_is_on_its_tab_and_the_command_is_above_the_tabs(self):
+        self.w.status.update(gpu_tune=self.GPU_TUNE, cpu_temp={"min": 75, "max": 96})
+        f = A.FansWindow(self.w)
+        on = lambda key, w: f.tab_pages[key].isAncestorOf(w)  # noqa: E731
+        self.assertTrue(on("fans", f.editors["cpu"]) and on("fans", f.fans_apply))
+        for w in (f.power_apply, f.sliders["ppt_pl1_spl"], f.cpu_temp, f.cpu_floor, f.power_source_controls,
+                  self.w.pil_card):
+            self.assertTrue(on("power", w), w)
+        for w in (f.cpu_governor_cb, f.cpu_boost_cb, f.tuning_card):
+            self.assertTrue(on("processor", w), w)
+        self.assertTrue(on("gpu", f.gpu_panel))
+        # the mode's own command belongs to the whole mode: on top, under the mode selector, on no tab
+        self.assertFalse(any(page.isAncestorOf(f.mode_command) for page in f.tab_pages.values()))
+        f.resize(600, 900)
+        f.show()
+        qa.processEvents()
+        top = lambda w: w.mapTo(f, w.rect().topLeft()).y()  # noqa: E731
+        self.assertLess(top(f.mode_seg), top(f.mode_command))
+        self.assertLess(top(f.mode_command), top(f.tab_seg))
+        self.assertLess(top(f.tab_seg), top(f.tab_stack))
+        f.close()
+
+    def test_a_tab_with_nothing_on_this_hardware_is_hidden(self):
+        f = A.FansWindow(self.w)
+        # no GPU tuning reported: no Graphics card tab
+        self.assertEqual(f.visible_tabs(), ["fans", "power", "processor"])
+        f.tab_buttons["processor"].click()
+        self.w.status["gpu_tune"] = self.GPU_TUNE
+        f.render_gpu_tune(self.GPU_TUNE)                     # the service learns what the driver allows
+        self.assertEqual(f.visible_tabs(), ["fans", "power", "processor", "gpu"])
+        self.assertEqual(f.tab, "processor")                 # the tab in use stays
+        f.tab_buttons["gpu"].click()
+        f.render_gpu_tune(None)                              # gone again: the page moves to the first tab
+        self.assertEqual(f.visible_tabs(), ["fans", "power", "processor"])
+        self.assertEqual(f.tab, "fans")
+        self.assertIs(f.tab_stack.currentWidget(), f.tab_pages["fans"])
+
+    def test_processor_and_power_tabs_hide_without_their_controls(self):
+        self.w.status.update(attrs={}, cpu_governors=[], cpu_boost_supported=False)
+        self.w.pil_card.hide()                               # e.g. no battery charge limit
+        f = A.FansWindow(self.w)
+        self.assertTrue(f.cpu_card.isHidden())
+        self.assertTrue(f.power_card.isHidden())             # a switch that applies nothing is not shown
+        self.assertEqual(f.visible_tabs(), ["fans"])
+        self.assertTrue(f.tab_seg.isHidden())                # one tab needs no tab bar
+        self.w.pil_card.show()
+        f.render_cpu_temp(None, 0)
+        self.assertEqual(f.visible_tabs(), ["fans", "power"])
+        self.assertFalse(f.tab_seg.isHidden())
+
+    def test_the_tab_bar_is_marked_like_the_other_page_choices(self):
+        f = A.FansWindow(self.w)
+        self.assertTrue(f.tab_seg.property("nav"))
+        self.assertFalse(f.mode_seg.property("nav"))         # the mode choice keeps the plain segment look
+        from boreas.gui import common as C
+        for palette in (C.LIGHT, C.DARK):                    # the chosen tab is the page colour, not plain white
+            style = C.build_style(palette)
+            self.assertIn(f'QFrame#seg[nav="true"] QPushButton:checked {{ background:{palette["navOn"]};', style)
+
+    def test_tab_cards_keep_the_right_edge_of_the_mode_card(self):
+        self.w.status.update(gpu_tune=self.GPU_TUNE, cpu_temp={"min": 75, "max": 96})
+        f = A.FansWindow(self.w)
+        f.resize(500, 380)                                   # short: the Fans tab scrolls
+        f.show()
+        f._select_tab("fans")
+        for _ in range(3):
+            qa.processEvents()
+        page = f.tab_pages["fans"]
+        self.assertGreater(page.verticalScrollBar().maximum(), 0)
+        right = lambda w: w.mapTo(f, w.rect().topRight()).x()  # noqa: E731
+        card_ = f.editors["cpu"].parentWidget()
+        self.assertEqual(right(card_), right(f.tab_seg))
+        f.close()
+
+    def test_the_page_keeps_the_window_height(self):
+        self.w.status.update(gpu_tune=self.GPU_TUNE, cpu_temp={"min": 75, "max": 96}, ac=True)
+        self.w.show()
+        self.w.open_fans()
+        self.w.open_fans()                                   # back on the main page
+        tall = QWidget()
+        tall.setMinimumHeight(A.uv(1200))                    # a tab taller than the window
+        self.w.fans_window.tab_pages["fans"].widget().layout().addWidget(tall)
+        self.w.render()
+        qa.processEvents()
+        before = self.w.size()
+        self.w.open_fans()
+        qa.processEvents()
+        self.assertEqual(self.w.size(), before)              # the tab scrolls instead
+        self.w.open_fans()                                   # back to the main page: it is fitted again
+        self.assertEqual(self.w.page, "main")
+        self.w.close()
+
+    def test_one_apply_saves_every_tab(self):
+        self.w.status.update(gpu_tune=self.GPU_TUNE, cpu_temp={"min": 75, "max": 96})
+        self.w.settings = FakeSettings(gpu_tune_warned=True)
+        f = A.FansWindow(self.w)
+        f._show_entry({"mode": dict(self.ENTRY)})
+        f.tab_buttons["fans"].click()
+        f.fans_apply.setChecked(True)                        # Fans tab
+        f.tab_buttons["power"].click()
+        f.power_apply.setChecked(True)                       # Power tab
+        f.sliders["ppt_pl1_spl"].slider.setValue(77)
+        f.cpu_temp.slider.setValue(85)
+        f.tab_buttons["processor"].click()
+        f.cpu_governor_cb.setCurrentIndex(f.cpu_governor_cb.findData("powersave"))  # Processor tab
+        f.tab_buttons["gpu"].click()
+        f.gpu_panel.switch.setChecked(True)                  # Graphics card tab
+        f.gpu_panel.sliders["core_offset"].slider.setValue(-50)
+        f.mode_command.setText("echo hi")                    # above the tabs
+        self.assertTrue(f.unsaved)
+        self.sent.clear()
+        f._apply()
+        updates = [kw["data"] for cmd, kw in self.sent if cmd == "update_mode"]
+        self.assertEqual(len(updates), 1)                    # one request for the whole mode
+        data = updates[0]
+        self.assertTrue(data["fans_apply"])
+        self.assertTrue(data["power_apply"])
+        self.assertEqual(data["ppt"]["ppt_pl1_spl"], 77)
+        self.assertEqual(data["cpu_temp"], 85)
+        self.assertEqual(data["cpu_governor"], "powersave")
+        self.assertTrue(data["gpu_apply"])
+        self.assertEqual(data["gpu_tune"]["core_offset"], -50)
+        self.assertFalse(f.unsaved)
+
+
+class TestSettingsPages(CardwireIsolation):
+    """The Settings window: a tab bar under the title, the chosen tab's page below it."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(A, "run_async", lambda *a, **k: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with patch.object(A, "QSettings", lambda *args: FakeSettings()), \
+                patch.object(A.QTimer, "singleShot", lambda *args: None):
+            self.w = A.MainWindow()
+        self.w.timer.stop()
+        self.w.update_timer.stop()
+        self.w.busy = False
+        self.w.action = lambda cmd, after=None, **kw: None
+
+    def tearDown(self):
+        if self.w.settings_window is not None:
+            self.w.settings_window.close()
+        self.w.quitting = True
+        self.w.tray.hide()
+        self.w.close()
+
+    def window(self, **status):
+        self.w.status = {**TestSettingsWindow.FULL, **status}
+        self.w.render()
+        self.w.open_settings()
+        return self.w.settings_window
+
+    def test_tabs_in_order_with_their_names(self):
+        from PySide6.QtWidgets import QListWidget
+        sw = self.window()
+        self.assertEqual([key for key, _label in S.PAGES], ["automation", "battery", "keyboard", "voice", "appearance"])
+        bar = sw.tab_seg.layout()
+        self.assertEqual([bar.itemAt(i).widget().text() for i in range(bar.count())],
+                         ["Otomatik", "Pil ve donanım", "Klavye", "Ses ve masaüstü", "Görünüm"])
+        self.assertEqual([bar.itemAt(i).widget() for i in range(bar.count())],
+                         [sw.tab_buttons[key] for key, _label in S.PAGES])
+        # built like the Fans and power window's tab bar
+        self.assertEqual(sw.tab_seg.objectName(), "seg")
+        self.assertTrue(sw.tab_seg.property("nav"))
+        self.assertEqual(sw.stack.count(), len(S.PAGES))
+        self.assertEqual(sw.findChildren(QListWidget), [])     # no page list on the left any more
+        self.assertEqual(sw.current_page(), "automation")    # the first tab the first time
+        self.assertTrue(sw.tab_buttons["automation"].isChecked())
+        self.assertEqual([key for key, b in sw.tab_buttons.items() if b.isChecked()], ["automation"])
+        # the tab bar sits under the title row, above the pages, as wide as the pages
+        sw.show()
+        qa.processEvents()
+
+        def top(widget):
+            return widget.mapTo(sw, widget.rect().topLeft()).y()
+        from PySide6.QtWidgets import QLabel
+        title = next(label for label in sw.findChildren(QLabel) if label.objectName() == "title")
+        self.assertEqual(title.text(), "Ayarlar")
+        self.assertLess(top(title) + title.height(), top(sw.tab_seg) + 1)
+        self.assertLess(top(sw.tab_seg), top(sw.stack))
+        self.assertGreater(sw.tab_seg.width(), sw.width() // 2)
+
+    def test_every_card_is_on_its_tab(self):
+        sw = self.window()
+        pages = {"automation": (sw.matrix_card, sw.games_card),
+                 "battery": (sw.charge_card, sw.system_card, sw.devices_card),
+                 "keyboard": (sw.keys_card, sw.kbd_light_card),
+                 "voice": (sw.dictation_card, sw.mic_card, sw.desktop_card),
+                 "appearance": (sw.general_card, sw.interface_card, sw.about_card)}
+        self.assertEqual(set(pages), set(sw.pages))
+        for key, cards in pages.items():
+            scroll, content = sw.pages[key]
+            for card in cards:
+                self.assertTrue(scroll.isAncestorOf(card), (key, card))
+            # in this order from the top
+            order = [content.layout().indexOf(card) for card in cards]
+            self.assertEqual(order, sorted(order), key)
+            self.assertNotIn(-1, order, key)
+            for other, (other_scroll, _content) in sw.pages.items():
+                if other != key:
+                    for card in cards:
+                        self.assertFalse(other_scroll.isAncestorOf(card), (other, card))
+        # the Hardware switches card is the third card on the second tab, About the last card on the fifth
+        self.assertEqual(S.PAGES[1][0], "battery")
+        self.assertEqual(S.PAGES[4][0], "appearance")
+        # the reapply interval moved from the General card into the System card
+        self.assertTrue(sw.system_card.isAncestorOf(sw.reapply_row))
+        self.assertTrue(sw.about_card.isAncestorOf(sw.system_info_button))
+        self.assertTrue(sw.general_card.isAncestorOf(sw.language))
+        self.assertTrue(sw.interface_card.isAncestorOf(sw.fahrenheit))
+        for key in sw.device_rows:
+            self.assertTrue(sw.pages["battery"][0].isAncestorOf(sw.device_switches[key]), key)
+
+    def test_hardware_switches_show_on_the_battery_and_hardware_tab(self):
+        sw = self.window(devices={"camera": True, "touchpad": False}, status_led=True)
+        sw.show()
+        sw.show_page("battery")
+        qa.processEvents()
+        self.assertFalse(sw.devices_card.isHidden())
+        self.assertTrue(sw.devices_card.isVisible())
+        self.assertTrue(on_page(sw, sw.device_rows["camera"]))
+        # the info texts say what On and Off do
+        self.assertEqual([info for key, _label, info in S.DEVICE_ROWS if info],
+                         ["On: the ASUS startup sound plays when the laptop powers on.",
+                          "On: the camera works. Off: no app can use the built-in camera.",
+                          "On: the small indicator lights on the laptop body are lit."])
+        self.assertEqual(i18n._("On: the camera works. Off: no app can use the built-in camera."),
+                         "Açıkken kamera çalışır. Kapalıyken yerleşik kamerayı hiçbir uygulama kullanamaz.")
+        self.assertEqual(i18n._("On: the ASUS startup sound plays when the laptop powers on."),
+                         "Açıkken dizüstü açılırken ASUS açılış sesi çalar.")
+        self.assertEqual(i18n._("On: the small indicator lights on the laptop body are lit."),
+                         "Açıkken dizüstünün gövdesindeki küçük gösterge ışıkları yanar.")
+
+    def test_clicking_a_tab_shows_it(self):
+        sw = self.window()
+        sw.show()
+        qa.processEvents()
+        sw.tab_buttons["keyboard"].click()                   # what a click or Space on the tab does
+        self.assertEqual(sw.current_page(), "keyboard")
+        self.assertIs(sw.stack.currentWidget(), sw.pages["keyboard"][0])
+        self.assertTrue(sw.tab_buttons["keyboard"].isChecked())
+        self.assertFalse(sw.tab_buttons["automation"].isChecked())
+        self.assertEqual(self.w.settings_page, "keyboard")
+        self.assertTrue(sw.keys_card.isVisible())
+        self.assertFalse(sw.matrix_card.isVisible())
+
+    def test_a_tab_with_every_card_hidden_is_not_listed(self):
+        # no key listener, no per-key layout, no Fn lock and no light states: no Keyboard tab
+        sw = self.window(keys_listening=False, aura_layout=None)
+        self.assertTrue(sw.keys_card.isHidden() and sw.kbd_light_card.isHidden())
+        self.assertNotIn("keyboard", sw.visible_pages())
+        self.assertTrue(sw.tab_buttons["keyboard"].isHidden())
+        self.assertFalse(sw.tab_bar.isHidden())               # four tabs left: the bar stays
+        self.w.status = {**self.w.status, "keys_listening": True}
+        self.w.render()
+        self.assertIn("keyboard", sw.visible_pages())
+        self.assertFalse(sw.tab_buttons["keyboard"].isHidden())
+        sw.show_page("keyboard")
+        self.assertEqual(sw.current_page(), "keyboard")
+        self.w.status = {**self.w.status, "keys_listening": False}   # the keys went away while their tab was open
+        self.w.render()
+        self.assertNotIn("keyboard", sw.visible_pages())
+        self.assertEqual(sw.current_page(), "automation")
+        self.assertTrue(sw.tab_buttons["automation"].isChecked())
+        # a tab that is not listed cannot be opened: the first listed tab is shown instead
+        sw.show_page("keyboard")
+        self.assertEqual(sw.current_page(), "automation")
+        self.assertFalse(sw.tab_buttons["keyboard"].isChecked())
+
+    def test_a_single_tab_needs_no_tab_bar(self):
+        sw = self.window()
+        self.assertFalse(sw.tab_bar.isHidden())
+        with patch.object(sw, "page_shown", lambda key: key == "appearance"):
+            sw._sync_pages()
+            self.assertEqual(sw.visible_pages(), ["appearance"])
+            self.assertTrue(sw.tab_bar.isHidden())
+            self.assertEqual(sw.current_page(), "appearance")
+        sw._sync_pages()
+        self.assertFalse(sw.tab_bar.isHidden())
+        self.assertEqual(sw.visible_pages(), [key for key, _label in S.PAGES])
+
+    def test_without_a_status_only_the_tabs_of_this_program_are_listed(self):
+        # opened from the tray before the service answered: the window is built and drawn without a status
+        self.w.status = {}
+        self.w.open_settings()
+        sw = self.w.settings_window
+        self.assertEqual(sw.visible_pages(), ["automation", "voice", "appearance"])
+        for key in ("battery", "keyboard"):                 # their cards wait for the service
+            self.assertFalse(sw.page_shown(key))
+            self.assertTrue(sw.tab_buttons[key].isHidden())
+        self.assertEqual(sw.current_page(), "automation")
+        self.assertFalse(sw.about_card.isHidden())          # About is on the Appearance tab, always there
+        # once the service answers, the tabs come back
+        self.w.status = {**TestSettingsWindow.FULL, "devices": {"camera": True}}
+        sw.render()
+        self.assertEqual(sw.visible_pages(), [key for key, _label in S.PAGES])
+
+    def test_the_last_tab_is_remembered_for_the_session(self):
+        sw = self.window()
+        sw.show_page("appearance")
+        sw.close()
+        self.w.open_settings()
+        self.assertIs(self.w.settings_window, sw)
+        self.assertEqual(sw.current_page(), "appearance")
+        self.assertTrue(sw.tab_buttons["appearance"].isChecked())
+        # a window built again in the same session opens on it too
+        self.w.settings_window = None
+        sw.deleteLater()
+        self.w.open_settings()
+        self.assertIsNot(self.w.settings_window, sw)
+        self.assertEqual(self.w.settings_window.current_page(), "appearance")
+        self.assertIs(self.w.settings_window.stack.currentWidget(), self.w.settings_window.pages["appearance"][0])
+        self.assertTrue(self.w.settings_window.tab_buttons["appearance"].isChecked())
+
+    def tall_screen(self, height=4000):
+        class Screen:
+            def availableGeometry(self):
+                return QRect(0, 0, 2560, height)
+        return Screen()
+
+    def test_height_follows_the_tallest_tab_and_does_not_jump(self):
+        sw = self.window(devices={"camera": True, "touchpad": True}, status_led=True)
+        sw.show()
+        qa.processEvents()
+        screen = self.tall_screen()
+        with patch.object(sw, "screen", lambda: screen):
+            sw.fit()
+            qa.processEvents()
+            self.assertEqual(sw.minimumSize(), sw.maximumSize())  # a fixed size
+            size = sw.size()
+            heights = {}
+            for key in sw.visible_pages():
+                sw.tab_buttons[key].click()
+                qa.processEvents()
+                sw.fit()
+                qa.processEvents()
+                self.assertEqual(sw.size(), size, key)          # switching tabs does not move the window's edge
+                scroll, content = sw.pages[key]
+                # each tab shows all of its content without scrolling
+                self.assertEqual(scroll.verticalScrollBar().maximum(), 0, key)
+                heights[key] = sw.page_height(key, sw.width())
+                self.assertLessEqual(heights[key], scroll.viewport().height(), key)
+            # the tallest tab fills the page: no large empty area under it
+            tallest = max(heights.values())
+            viewport = sw.pages["automation"][0].viewport().height()
+            self.assertLessEqual(viewport - tallest, A.uv(4))
+            # a short tab really is shorter: the window is not a fixed tall size
+            self.assertLess(min(heights.values()), tallest - A.uv(100))
+            # a short tab grows past the tallest one (many games): the window grows with it and is again the
+            # same on every tab; when they go, it is as short as before
+            first = sw.height()
+            self.assertNotEqual(max(heights, key=heights.get), "automation")
+            games = list(self.w.status["game_profiles"])
+            self.w.status["game_profiles"] = games + [{"match": f"game-number-{i}.exe", "profile": None, "mode": None}
+                                                      for i in range(60)]
+            self.w.render()
+            qa.processEvents()
+            sw.fit()
+            self.assertGreater(sw.height(), first)
+            size = sw.size()
+            for key in sw.visible_pages():
+                sw.show_page(key)
+                qa.processEvents()
+                sw.fit()
+                self.assertEqual(sw.size(), size, key)
+                self.assertEqual(sw.pages[key][0].verticalScrollBar().maximum(), 0, key)
+            self.w.status["game_profiles"] = games
+            self.w.render()
+            qa.processEvents()
+            sw.fit()
+            self.assertEqual(sw.height(), first)
+
+    def test_never_taller_than_most_of_the_screen(self):
+        sw = self.window()
+        screen = self.tall_screen(500)
+        with patch.object(sw, "screen", lambda: screen):
+            sw.fit()
+            self.assertLessEqual(sw.height(), 450)            # 90 % of the free height
+            self.assertGreaterEqual(sw.height(), A.uv(320))
+
+    def test_the_automation_table_is_not_clipped(self):
+        from PySide6.QtWidgets import QComboBox, QLabel
+        sw = self.window()
+        sw.show()
+        sw.show_page("automation")
+        qa.processEvents()
+        sw.fit()
+        qa.processEvents()
+        self.assertLess(sw.width(), A.u(975))                # narrower than the window with the page list
+        scroll, content = sw.pages["automation"]
+        self.assertEqual(scroll.horizontalScrollBarPolicy(), Qt.ScrollBarAlwaysOff)
+        self.assertGreaterEqual(scroll.viewport().width(), content.layout().minimumSize().width())
+        self.assertLessEqual(content.width(), scroll.viewport().width())
+        card = sw.matrix_card
+        inside = card.rect()
+        self.assertLessEqual(card.mapTo(scroll.viewport(), card.rect().bottomRight()).x(), scroll.viewport().width())
+        shown = [w for w in card.findChildren(QComboBox) + card.findChildren(QLabel) if w.isVisible()]
+        self.assertGreater(len(shown), 8)
+        for widget in shown:
+            box = widget.geometry()
+            box.moveTopLeft(widget.mapTo(card, widget.rect().topLeft()))
+            self.assertTrue(inside.contains(box), widget)
+            self.assertGreaterEqual(widget.width(), widget.minimumSizeHint().width(), widget)
+
+    def test_tab_focus_ring_only_for_the_keyboard(self):
+        sw = self.window()
+        sw.show()
+        qa.processEvents()
+        sw.activateWindow()
+        tab = sw.tab_buttons["battery"]
+        tab.setFocus(Qt.MouseFocusReason)
+        qa.processEvents()
+        self.assertFalse(tab.property("keyboard"))
+        tab.clearFocus()
+        tab.setFocus(Qt.TabFocusReason)
+        qa.processEvents()
+        self.assertTrue(tab.hasFocus())
+        self.assertTrue(tab.property("keyboard"))
+        tab.clearFocus()
+        qa.processEvents()
+        self.assertFalse(tab.property("keyboard"))      # the ring goes with the focus
+        from boreas.gui.common import build_style, T
+        self.assertIn('QFrame#seg[nav="true"] QPushButton[keyboard="true"]', build_style(dict(T)))
+        self.assertNotIn("sidebar", build_style(dict(T)))
+
+    def test_gamepad_moves_between_the_tabs_and_into_the_page(self):
+        from boreas.gui import gamepad
+        sw = self.window()
+        sw.show()
+        qa.processEvents()
+        sw.activateWindow()
+        nav = gamepad.GamepadNav()
+
+        def act(action):
+            with patch.object(gamepad.QApplication, "activeWindow", return_value=sw), \
+                    patch.object(gamepad.QApplication, "activePopupWidget", return_value=None):
+                self.assertTrue(nav.act(action))
+            qa.processEvents()
+
+        sw.tab_buttons["automation"].setFocus(Qt.TabFocusReason)
+        qa.processEvents()
+        act("right")                                          # to the next tab
+        self.assertIs(qa.focusWidget(), sw.tab_buttons["battery"])
+        self.assertEqual(sw.current_page(), "automation")    # moving does not open it yet
+        act("accept")                                         # A opens it
+        self.assertEqual(sw.current_page(), "battery")
+        self.assertTrue(sw.tab_buttons["battery"].isChecked())
+        act("left")
+        self.assertIs(qa.focusWidget(), sw.tab_buttons["automation"])
+        act("accept")
+        self.assertEqual(sw.current_page(), "automation")
+        sw.tab_buttons["appearance"].setFocus(Qt.TabFocusReason)
+        qa.processEvents()
+        act("accept")
+        self.assertEqual(sw.current_page(), "appearance")
+        act("right")                                          # on from the last tab: into the page shown
+        focus = qa.focusWidget()
+        scroll = sw.pages["appearance"][0]
+        self.assertTrue(focus is scroll or scroll.isAncestorOf(focus), focus)
+        for _ in range(3):
+            act("down")
+            focus = qa.focusWidget()
+            self.assertTrue(focus is scroll or scroll.isAncestorOf(focus) or focus in sw.tab_buttons.values(),
+                            focus)
+        nav.deleteLater()
 
 
 class TestRightToLeft(CardwireIsolation):
@@ -924,6 +1642,16 @@ class TestRightToLeft(CardwireIsolation):
                 self.assertEqual(QCoreApplication.translate("QPlatformTheme", "Cancel"), "Abbrechen")
             i18n.set_language("hi")   # Qt ships no Hindi catalog: stays English, no error
             self.assertFalse(A.install_qt_translation(qa))
+            # Traditional Chinese loads Qt's zh_TW catalog; Norwegian Bokmål has none (Qt ships only nn)
+            self.assertEqual(A.QT_CATALOGS["zh_TW"], "zh_TW")
+            self.assertNotIn("nb", A.QT_CATALOGS)
+            with patch.dict(i18n.LANGUAGES, i18n.NAMES):
+                i18n.set_language("zh_TW.UTF-8")
+                self.assertEqual(i18n.current, "zh_TW")
+                self.assertEqual(A.install_qt_translation(qa),
+                                 os.path.exists(os.path.join(path, "qtbase_zh_TW.qm")))
+                i18n.set_language("fil")  # no catalog: no error
+                self.assertFalse(A.install_qt_translation(qa))
             i18n.set_language("en")
             self.assertFalse(A.install_qt_translation(qa))
         finally:
@@ -1050,7 +1778,7 @@ class TestPackagedCopy(CardwireIsolation):
     def has_switch(self, w):
         w.status = dict(TestHeldSelection.STATUS)
         w._build_tray_menu()
-        return "Güncellemeleri denetle" in [a.text() for a in w.tray.contextMenu().actions()]
+        return "Güncellemeleri otomatik denetle" in [a.text() for a in w.tray.contextMenu().actions()]
 
     def test_no_update_check_and_no_tray_switch(self):
         with patch.dict(os.environ, {"BOREAS_NO_UPDATE_CHECK": ""}):
@@ -1340,18 +2068,24 @@ class TestHeldSelection(CardwireIsolation):
         w.status = {**self.STATUS, "gpu": {"mode": "standard", "has_mux": True, "has_eco": True,
                                            "pending_reboot": False, "backend": "cardwire", "engine": engine}}
         w.render()
-        self.assertEqual(w.gpu_label.text(), "cardwire · standard · D3cold / suspended · 3 süreç dGPU'yu kullanıyor")
-        self.assertEqual(w.gpu_label.toolTip(), ", ".join(engine["users"]))  # the PIDs stay reachable
+        hint = i18n._(A.GPU_HINTS["standard"])
+        self.assertEqual(w.gpu_label.text(), hint)  # the engine's own words are in the tooltip
+        self.assertEqual(w.gpu_label.toolTip(), "cardwire · standard · D3cold / suspended\n"
+                         + ", ".join(engine["users"]))  # the PIDs stay reachable
+        self.assertEqual(w.gpu_users_link.text(), "3 uygulama dGPU'yu kullanıyor")
+        self.assertFalse(w.gpu_users_link.isHidden())
+        self.assertTrue(w.gpu_users_button.isHidden())  # Standard waits on nothing
         engine["users"] = ["systemd(1)", "kwin_wayland(1500)"]
         w.render()
-        self.assertTrue(w.gpu_label.text().endswith(" · 1 süreç dGPU'yu kullanıyor"))
+        self.assertEqual(w.gpu_users_link.text(), "1 uygulama dGPU'yu kullanıyor")
         engine["users"] = ["systemd(1)"]
         w.render()
-        self.assertTrue(w.gpu_label.text().endswith(" · dGPU'yu yalnızca sistem servisleri tutuyor"))
+        self.assertEqual(w.gpu_label.text(), hint + " · dGPU'yu yalnızca sistem servisleri tutuyor")
+        self.assertTrue(w.gpu_users_link.isHidden())
         engine["users"] = []
         w.render()
-        self.assertEqual(w.gpu_label.text(), "cardwire · standard · D3cold / suspended")
-        self.assertEqual(w.gpu_label.toolTip(), "")
+        self.assertEqual(w.gpu_label.text(), hint)
+        self.assertEqual(w.gpu_label.toolTip(), "cardwire · standard · D3cold / suspended")
 
     def test_failed_action_shows_real_state(self):
         w = self.w
@@ -1487,7 +2221,7 @@ class TestGpuBackendSelection(CardwireIsolation):
         self.assertEqual(buttons["smart"].text(), i18n._("Smart"))
         self.assertEqual({k for k, b in buttons.items() if b.isChecked()}, {"smart"})
         self.assertEqual(buttons["smart"].toolTip(), i18n._(A.GPU_HINTS["smart"]))
-        self.assertEqual(self.w.gpu_label.text(), "cardwire · " + i18n._("Smart") + " · D3cold / ?")
+        self.assertEqual(self.w.gpu_label.toolTip(), "cardwire · " + i18n._("Smart") + " · D3cold / ?")
         self.assertIn("GPU " + i18n._("Smart"), self.w.tray.toolTip())
         self.w._build_tray_menu()
         actions = [a for a in self.w.tray_menu.actions() if a.text().startswith("GPU: ")]
@@ -1496,14 +2230,14 @@ class TestGpuBackendSelection(CardwireIsolation):
 
     def test_gpu_button_labels_fit_in_every_language_and_visible_combination(self):
         from boreas.gui import common
-        from boreas.translations import ORDER
+        from boreas.translations import ALL_LANGS
         original_style = qa.styleSheet()
         self.addCleanup(qa.setStyleSheet, original_style)
         self.addCleanup(i18n.set_language, "tr")
         common.apply_theme(qa, "dark")
         self.w.busy = True
         self.w.show()
-        for lang in ("en", *ORDER):
+        for lang in ("en", *ALL_LANGS):
             i18n.set_language(lang)
             for b in self.w.gpu_group.buttons():
                 b.setText(i18n._(dict(A.GPU_LABELS)[b.property("key")]))
@@ -1546,9 +2280,9 @@ class TestGpuBackendSelection(CardwireIsolation):
                     self.assertLessEqual(self.w.gpu_seg.geometry().right(), row.width())
 
     def test_smart_labels_remain_smart_on_button_tray_and_info_in_every_language(self):
-        from boreas.translations import ORDER
+        from boreas.translations import ALL_LANGS
         self.addCleanup(i18n.set_language, "tr")
-        for lang in ("en", *ORDER):
+        for lang in ("en", *ALL_LANGS):
             with self.subTest(lang=lang):
                 i18n.set_language(lang)
                 self.w.status["gpu_target"] = "smart"
@@ -1558,7 +2292,7 @@ class TestGpuBackendSelection(CardwireIsolation):
                                 engine={"policy": "smart", "power_state": "D3cold"})
                 self.w._build_tray_menu()
                 self.assertEqual(button.text(), "Smart")
-                self.assertEqual(self.w.gpu_label.text(), "cardwire · Smart · D3cold / ?")
+                self.assertEqual(self.w.gpu_label.toolTip(), "cardwire · Smart · D3cold / ?")
                 self.assertIn("GPU Smart", self.w.tray.toolTip())
                 self.assertIn("GPU: Smart", [a.text() for a in self.w.tray_menu.actions()])
 
@@ -1647,24 +2381,24 @@ class TestGpuBackendSelection(CardwireIsolation):
                   "cardwire_mode": 1, "users": ["systemd(1)", "steam(4000)"]}
         self.render_gpu(backend="cardwire", has_optimized=False, engine=engine)
         self.assertEqual(self.checked(), {"cardwire"})
-        self.assertEqual(self.w.gpu_label.text(), "cardwire · eco · D3cold / suspended · 1 süreç dGPU'yu kullanıyor")
-        self.assertEqual(self.w.gpu_label.toolTip(), "systemd(1), steam(4000)")
+        self.assertEqual(self.w.gpu_label.toolTip(), "cardwire · eco · D3cold / suspended\nsystemd(1), steam(4000)")
+        self.assertEqual(self.w.gpu_users_link.text(), "1 uygulama dGPU'yu kullanıyor")
         engine["users"] = []
         self.w.render()
-        self.assertEqual(self.w.gpu_label.text(), "cardwire · eco · D3cold / suspended")
-        self.assertEqual(self.w.gpu_label.toolTip(), "")
+        self.assertEqual(self.w.gpu_label.toolTip(), "cardwire · eco · D3cold / suspended")
+        self.assertTrue(self.w.gpu_users_link.isHidden())
 
     def test_smart_hides_the_process_count_but_standard_keeps_it(self):
         engine = {"policy": "smart", "power_state": "D3cold", "runtime_status": "suspended",
                   "cardwire_mode": 3, "users": ["kwin_wayland(1550)", "steam(6006)"]}
         self.render_gpu(backend="cardwire", has_optimized=False, has_smart=True, mode="smart", engine=engine)
-        self.assertEqual(self.w.gpu_label.text(), "cardwire · Smart · D3cold / suspended")
-        self.assertEqual(self.w.gpu_label.toolTip(), "")
+        self.assertEqual(self.w.gpu_label.toolTip(), "cardwire · Smart · D3cold / suspended")
+        self.assertTrue(self.w.gpu_users_link.isHidden())
         engine["policy"] = "standard"
         self.render_gpu(mode="standard")
-        self.assertEqual(self.w.gpu_label.text(),
-                         "cardwire · standard · D3cold / suspended · 2 süreç dGPU'yu kullanıyor")
-        self.assertEqual(self.w.gpu_label.toolTip(), "kwin_wayland(1550), steam(6006)")
+        self.assertEqual(self.w.gpu_users_link.text(), "2 uygulama dGPU'yu kullanıyor")
+        self.assertEqual(self.w.gpu_label.toolTip(),
+                         "cardwire · standard · D3cold / suspended\nkwin_wayland(1550), steam(6006)")
 
     def test_gpu_buttons_keep_smart_next_to_standard_and_ultimate_last(self):
         def order():
@@ -1747,13 +2481,12 @@ class TestGpuBackendSelection(CardwireIsolation):
             with self.subTest(rtd3=rtd3):
                 engine["rtd3_status"] = rtd3
                 self.render_gpu(backend="cardwire", engine=engine)
-                self.assertEqual(self.w.gpu_label.text(),
-                                 "cardwire · standard · D0 / active · RTD3: " + rtd3)
+                self.assertTrue(self.w.gpu_label.text().endswith(" · RTD3: " + rtd3))
         for rtd3 in (None, "Enabled (fine-grained)"):
             with self.subTest(rtd3=rtd3):
                 engine["rtd3_status"] = rtd3
                 self.render_gpu(backend="cardwire", engine=engine)
-                self.assertEqual(self.w.gpu_label.text(), "cardwire · standard · D0 / active")
+                self.assertNotIn("RTD3:", self.w.gpu_label.text())
         engine["rtd3_status"] = "Disabled"
         self.render_gpu(backend="firmware")
         self.assertNotIn("RTD3:", self.w.gpu_label.text())
@@ -2168,7 +2901,7 @@ class TestKeyboardProfiles(CardwireIsolation):
             with self.subTest(available=available):
                 for control in (self.w.kbd_profile, self.w.kbd_profile_new, self.w.kbd_profile_edit,
                                 self.editor.more_button,
-                                self.editor.aura_mode, self.editor.speed_row, self.editor.add_game_button,
+                                self.editor.aura_mode, self.editor.speed_row,
                                 *self.editor.profile_menu.actions()):
                     self.assertEqual(control.isEnabled(), available)
         self.w.status["aura"] = None
@@ -2366,24 +3099,19 @@ class TestKeyboardProfiles(CardwireIsolation):
         w.status.update(aura_layout="strix17", aura_modes=["static", "zones", "keys"], keys_listening=True)
         w.render()
         w.show()
-        w.kbd_more_button.click()
         qa.processEvents()
         card = w.kbd_card.layout()
         rows = [card.itemAt(i).widget() for i in range(2, card.count())]
+        # the key rows moved to the Settings window: the card ends with the brightness row;
+        # the screen colors note sits under the effect row and is shown only with that effect
         self.assertEqual([r for r in rows if r.objectName() != "hline"],
-                         [w.profile_row, w.effect_row, w.aura_zone_row, w.speed_row, w.brightness_row, w.kbd_more])
-        more = w.kbd_more.layout()
-        self.assertEqual(more.count(), 2)                    # the rows themselves are in their own window
-        self.assertEqual(more.itemAt(0).widget().objectName(), "hline")
-        self.assertIs(more.itemAt(1).widget(), w.kbd_more_button)
-        self.assertIs(w.kbd_more_rows.window(), w.more_window)
-        more_rows = w.kbd_more_rows.layout()
-        self.assertEqual([more_rows.itemAt(i).widget() for i in range(more_rows.count())],
-                         [*w.key_rows, w.fan_led_line, w.fan_led_row])
+                         [w.profile_row, w.effect_row, w.aura_ambient_hint, w.aura_zone_row, w.speed_row,
+                          w.brightness_row])
+        self.assertTrue(w.aura_ambient_hint.isHidden())
+        self.assertFalse(hasattr(w, "kbd_more"))
         self.assertEqual([r.layout().itemAt(0).widget().text() for r in (w.profile_row, w.effect_row,
-                          w.aura_zone_row, w.speed_row, w.brightness_row, w.key_rows[0], w.key_rows[2], w.fan_led_row)],
-                         [i18n._(label) for label in ("Profile", "Effect", "Zone colors", "Speed", "Brightness",
-                                                      "ROG key", "Fan key", "Fan key color")])
+                          w.aura_zone_row, w.speed_row, w.brightness_row)],
+                         [i18n._(label) for label in ("Profile", "Effect", "Zone colors", "Speed", "Brightness")])
         controls = w.profile_row.layout().itemAt(1).layout()
         self.assertEqual([controls.itemAt(i).widget() for i in range(controls.count())],
                          [w.kbd_profile, w.kbd_profile_new, w.kbd_profile_edit])
@@ -2396,7 +3124,7 @@ class TestKeyboardProfiles(CardwireIsolation):
             self.assertEqual(button.width(), button.height())
         self.assertEqual(w.aura_color.width(), A.u(60))
         self.assertEqual(w.aura_speed.width(), A.u(340))
-        for control in (w.kbd_level, w.rog_key, w.fan_key, w.fan_led, w.aura_mode.parentWidget()):
+        for control in (w.kbd_level, w.aura_mode.parentWidget()):
             with self.subTest(control=control):
                 self.assertEqual(control.width(), w.aura_speed.width())
                 if control.window() is not w:
@@ -2410,9 +3138,9 @@ class TestKeyboardProfiles(CardwireIsolation):
         self.assertEqual([lighting.itemAt(i).widget().layout().itemAt(0).widget().text() for i in (0, 2, 4, 6)],
                          [i18n._(label) for label in ("Effect", "Zone colors", "Speed", "Brightness")])
         self.assertEqual([editor.body.itemAt(i).widget() for i in range(4)],
-                         [editor.more_button, editor.key_editor, editor.lighting_card, editor.games_card])
+                         [editor.more_button, editor.key_editor, editor.lighting_card, editor.games_note])
         self.assertEqual(editor.body.itemAt(0).alignment(), Qt.AlignRight | Qt.AlignAbsolute)
-        self.assertFalse(w.kbd_card.isAncestorOf(editor.games_card))
+        self.assertFalse(w.kbd_card.isAncestorOf(editor.games_note))
 
     def test_effect_row_shows_inline_edit_only_for_per_key(self):
         w = self.w
@@ -2448,12 +3176,35 @@ class TestKeyboardProfiles(CardwireIsolation):
                         aura={**self.STATUS["aura"], "mode": "zones"})
         w.render()
         w.show()
-        w.kbd_more_button.click()
+        w.open_settings()
+        qa.processEvents()
+        sw = w.settings_window
+        sw.show_page("keyboard")
         qa.processEvents()
         for control_row in (w.profile_row, w.effect_row, w.aura_zone_row, w.speed_row, w.brightness_row,
-                            w.kbd_more_button, w.key_rows[0], w.key_rows[2], w.fan_led_row):
+                            sw.key_rows[0], sw.key_rows[2], sw.fan_led_row):
             self.assertTrue(control_row.isVisible())
             self.assertEqual(control_row.height(), A.uv(46))
+        sw.close()
+
+    def test_main_page_asks_again_when_the_compositor_keeps_the_first_size(self):
+        """KWin can answer the second fit (when the status arrives) with the size it configured first: the
+        window then kept a scroll bar for good, because the asked height counted as done."""
+        w = self.w
+        with patch.object(w, "screen") as screen:
+            screen.return_value.availableGeometry.return_value = QRect(0, 0, 2560, 1440)
+            w.show()
+            w._main_height = None
+            w._fit_main_page()
+            asked = w._main_height
+            w.resize(w.width(), asked - 60)  # the compositor's configure wins over the resize
+            self.assertNotEqual(w.height(), asked)
+            deadline = time.monotonic() + 2
+            while w.height() != asked and time.monotonic() < deadline:
+                qa.processEvents()
+                time.sleep(0.02)
+            self.assertEqual(w.height(), asked)
+            self.assertEqual(w.main_scroll.verticalScrollBar().maximum(), 0)
 
     def test_main_page_fits_late_cards_and_scrolls_on_a_short_screen(self):
         w = self.w
@@ -2505,7 +3256,7 @@ class TestKeyboardProfiles(CardwireIsolation):
         self.select(None)
         self.assertEqual(self.editor.windowTitle(), i18n._("Profile: {name}").format(name=i18n._("Default")))
         self.assertTrue(self.editor.isVisible())
-        self.assertTrue(self.editor.games_card.isHidden())
+        self.assertFalse(self.editor.games_note.isHidden())   # the line to Settings stays, with or without a profile
         self.assertTrue(self.editor.more_button.isHidden())
         self.assertTrue(self.w.kbd_profile_edit.isEnabled())
         self.editor.set_aura()
@@ -2518,7 +3269,7 @@ class TestKeyboardProfiles(CardwireIsolation):
         self.assertTrue(self.editor.isVisible())
         self.assertEqual(self.editor.windowTitle(), i18n._("Profile: {name}").format(name=i18n._("Default")))
         self.assertTrue(self.editor.more_button.isHidden())
-        self.assertTrue(self.editor.games_card.isHidden())
+        self.assertFalse(self.editor.games_note.isHidden())
         self.editor.reject()
         self.select("7")
         self.assertFalse(self.editor.more_button.isHidden())
@@ -2553,147 +3304,132 @@ class TestKeyboardProfiles(CardwireIsolation):
         self.assertTrue(dialog.isVisible())
         self.assertEqual(dialog.windowTitle(), i18n._("Profile: {name}").format(name=i18n._("Default")))
 
-    def test_game_bindings_show_profile_name_and_refresh_selection(self):
-        dialog = self.dialog()
-        self.assertEqual(dialog.bindings.item(0).text(), "game.exe")
-        self.assertEqual(self.w.kbd_profile.currentText(), "Gaming")
-        dialog.bindings.setCurrentRow(0)
-        self.w.status["kbd_profiles"] = [self.STATUS["kbd_profiles"][0],
-                                         {**self.STATUS["kbd_profiles"][1], "name": "Play"}]
+    def settings_window(self):
+        self.w.open_settings()
+        return self.w.settings_window
+
+    def test_game_chips_follow_status_and_a_game_needs_no_profile(self):
+        sw = self.settings_window()
+        self.assertEqual([c.property("match") for c in sw._chips()], ["game.exe"])
+        self.assertEqual(self.w.kbd_profile.currentText(), i18n._("Default"))   # no keyboard profile selected
+        self.w.status["game_profiles"] = [{"match": "game.exe", "profile": "7"}, {"match": "free.exe", "profile": None}]
         self.w.render()
-        self.assertEqual(dialog.bindings.currentItem().text(), "game.exe")
-        self.assertEqual(dialog.windowTitle(), i18n._("Profile: {name}").format(name="Play"))
-        self.assertTrue(dialog.remove_btn.isEnabled())
+        self.assertEqual([c.property("match") for c in sw._chips()], ["game.exe", "free.exe"])
         self.assertEqual(self.sent, [])
 
-
-    def test_add_running_game_uses_processes_reply_and_profile_id(self):
-        dialog = self.dialog()
-        with patch.object(self.w, "call", return_value={"ok": True, "processes": ["game.exe", "steam"]}) as call, \
-                patch.object(G, "run_async", lambda fn, cb: cb(fn())), \
-                patch.object(G.QInputDialog, "getItem", return_value=("game.exe", True)) as choose:
-            dialog.pick_running_action.trigger()
+    def test_add_running_game_sends_bind_without_profile_or_mode(self):
+        sw = self.settings_window()
+        with patch.object(self.w, "call", return_value={"ok": True, "processes": ["steam", "game.exe"]}) as call, \
+                patch.object(S, "run_async", lambda fn, cb: cb(fn())), \
+                patch.object(S.QInputDialog, "getItem", return_value=("steam", True)) as choose:
+            sw.pick_running_action.trigger()
         call.assert_called_once_with("processes")
-        choose.assert_called_once_with(dialog, i18n._("Pick running game..."), i18n._("Executable"),
-                                       ["game.exe", "steam"], 0, False)
-        self.assertEqual(self.sent, [("game_bind", {"match": "game.exe", "profile": "7"})])
-        self.assertTrue(dialog.pick_running_action.isEnabled())
+        choose.assert_called_once_with(sw, i18n._("Pick running game..."), i18n._("Executable"),
+                                       ["steam", "game.exe"], 0, False)
+        self.assertEqual(self.sent, [("game_bind", {"match": "steam", "profile": None, "mode": None})])
+        self.assertTrue(sw.pick_running_action.isEnabled())
 
+    def test_adding_a_game_already_listed_keeps_its_settings(self):
+        sw = self.settings_window()
+        self.w.status["game_profiles"] = [{"match": "game.exe", "profile": "7", "mode": 1}]
+        with patch.object(S.QFileDialog, "getOpenFileName", return_value=("/opt/game.exe", "")):
+            sw.add_executable_action.trigger()
+        self.assertEqual(self.sent, [("game_bind", {"match": "game.exe", "profile": "7", "mode": 1})])
 
     def test_add_executable_sends_basename_including_windows_paths(self):
-        self.select("1")
-        dialog = self.dialog()
+        self.w.status["game_profiles"] = []             # a listed game of that name would keep its own settings
+        sw = self.settings_window()
         for path in ("/home/player/My Games/Game.EXE", r"C:\Games\Game.EXE"):
             with self.subTest(path=path), \
-                    patch.object(G.QFileDialog, "getOpenFileName", return_value=(path, "")), \
-                    patch.object(G.QInputDialog, "getItem") as choose:
-                dialog.add_executable_action.trigger()
+                    patch.object(S.QFileDialog, "getOpenFileName", return_value=(path, "")), \
+                    patch.object(S.QInputDialog, "getItem") as choose:
+                sw.add_executable_action.trigger()
             choose.assert_not_called()
-            self.assertEqual(self.sent[-1], ("game_bind", {"match": "Game.EXE", "profile": "1"}))
-
+            self.assertEqual(self.sent[-1], ("game_bind", {"match": "game.exe", "profile": None, "mode": None}))
 
     def test_add_executable_accepts_files_without_exe_extension(self):
-        self.select("1")
-        with patch.object(G.QFileDialog, "getOpenFileName", return_value=("/opt/game/start-game", "")), \
-                patch.object(G.QInputDialog, "getItem") as choose:
-            self.dialog().add_executable()
+        with patch.object(S.QFileDialog, "getOpenFileName", return_value=("/opt/game/start-game", "")), \
+                patch.object(S.QInputDialog, "getItem") as choose:
+            self.settings_window().add_executable()
         choose.assert_not_called()
-        self.assertEqual(self.sent, [("game_bind", {"match": "start-game", "profile": "1"})])
+        self.assertEqual(self.sent, [("game_bind", {"match": "start-game", "profile": None, "mode": None})])
 
-
-    def test_remove_binding_sends_match(self):
-        dialog = self.dialog()
-        dialog.bindings.setCurrentRow(0)
-        dialog.remove_btn.click()
+    def test_remove_from_the_chip_menu_sends_match(self):
+        sw = self.settings_window()
+        menu = sw._chips()[0].menu()
+        menu.actions()[-1].trigger()
+        self.assertEqual(menu.actions()[-1].text(), i18n._("Remove"))
         self.assertEqual(self.sent, [("game_unbind", {"match": "game.exe"})])
         self.w.status["game_profiles"] = []
         self.w.render()
-        self.assertEqual(dialog.bindings.count(), 0)
-        self.assertFalse(dialog.remove_btn.isEnabled())
+        self.assertEqual(sw._chips(), [])
 
-    def test_remove_without_selection_sends_nothing(self):
-        self.dialog().remove_binding()
-        self.assertEqual(self.sent, [])
-
-    def test_no_profile_hides_games_and_does_not_bind(self):
+    def test_games_work_without_a_keyboard_profile_or_device(self):
+        self.w.status["game_mode"] = None               # a service that knows game modes
         self.w.status["kbd_profiles"] = []
-        dialog = self.dialog()
-        self.assertTrue(dialog.games_card.isHidden())
-        self.assertEqual(self.w.kbd_profile.currentText(), i18n._("Default"))
-        with patch.object(G.QFileDialog, "getOpenFileName") as file, \
-                patch.object(G.QInputDialog, "getItem") as choose, patch.object(self.w, "call") as call:
-            dialog.add_executable()
-            dialog.pick_running()
-        file.assert_not_called()
-        choose.assert_not_called()
-        call.assert_not_called()
-        self.assertEqual(self.sent, [])
-
+        self.w.status["aura_device"] = False
+        sw = self.settings_window()
+        self.assertTrue(sw.add_game_button.isEnabled())
+        self.assertTrue(sw.add_executable_action.isEnabled())
+        with patch.object(S.QFileDialog, "getOpenFileName", return_value=("/opt/g.exe", "")):
+            sw.add_executable()
+        self.assertEqual(self.sent, [("game_bind", {"match": "g.exe", "profile": None, "mode": None})])
 
     def test_cancelled_running_game_sends_nothing(self):
-        dialog = self.dialog()
+        sw = self.settings_window()
         with patch.object(self.w, "call", return_value={"processes": ["game.exe"]}), \
-                patch.object(G, "run_async", lambda fn, cb: cb(fn())), \
-                patch.object(G.QInputDialog, "getItem", return_value=("", False)):
-            dialog.pick_running()
+                patch.object(S, "run_async", lambda fn, cb: cb(fn())), \
+                patch.object(S.QInputDialog, "getItem", return_value=("", False)):
+            sw.pick_running()
         self.assertEqual(self.sent, [])
 
-
     def test_cancelled_executable_sends_nothing(self):
-        with patch.object(G.QFileDialog, "getOpenFileName", return_value=("", "")), \
-                patch.object(G.QInputDialog, "getItem") as choose:
-            self.dialog().add_executable()
+        with patch.object(S.QFileDialog, "getOpenFileName", return_value=("", "")), \
+                patch.object(S.QInputDialog, "getItem") as choose:
+            self.settings_window().add_executable()
         choose.assert_not_called()
         self.assertEqual(self.sent, [])
 
     def test_no_running_candidates_shows_message(self):
         with patch.object(self.w, "call", return_value={"processes": []}), \
-                patch.object(G, "run_async", lambda fn, cb: cb(fn())), \
-                patch.object(G.QMessageBox, "information") as info, patch.object(G.QInputDialog, "getItem") as choose:
-            self.dialog().pick_running()
+                patch.object(S, "run_async", lambda fn, cb: cb(fn())), \
+                patch.object(S.QMessageBox, "information") as info, patch.object(S.QInputDialog, "getItem") as choose:
+            self.settings_window().pick_running()
         self.assertEqual(info.call_args.args[2], i18n._("No running programs found."))
         choose.assert_not_called()
         self.assertEqual(self.sent, [])
 
     def test_process_error_shown_and_running_button_reenabled(self):
-        dialog = self.dialog()
+        sw = self.settings_window()
         error = A.DaemonError("Unknown keyboard profile")
-        with patch.object(G, "run_async", lambda fn, cb: cb(error)), \
-                patch.object(G.QMessageBox, "warning") as warning:
-            dialog.pick_running()
+        with patch.object(S, "run_async", lambda fn, cb: cb(error)), \
+                patch.object(S.QMessageBox, "warning") as warning:
+            sw.pick_running()
         self.assertEqual(warning.call_args.args[2], i18n.tr_msg(str(error)))
-        self.assertTrue(dialog.pick_running_action.isEnabled())
+        self.assertTrue(sw.pick_running_action.isEnabled())
         self.assertEqual(self.sent, [])
 
-    def test_closed_dialog_ignores_late_process_reply(self):
-        dialog = self.dialog()
+    def test_closed_window_ignores_late_process_reply(self):
+        sw = self.settings_window()
         callbacks = []
-        with patch.object(G, "run_async", lambda fn, cb: callbacks.append(cb)):
-            dialog.pick_running()
-        self.assertFalse(dialog.pick_running_action.isEnabled())
-        dialog.reject()
-        with patch.object(G.QInputDialog, "getItem") as choose:
+        with patch.object(S, "run_async", lambda fn, cb: callbacks.append(cb)):
+            sw.pick_running()
+        self.assertFalse(sw.pick_running_action.isEnabled())
+        sw.reject()
+        with patch.object(S.QInputDialog, "getItem") as choose:
             callbacks[0]({"processes": ["game.exe"]})
         choose.assert_not_called()
-        self.assertTrue(dialog.pick_running_action.isEnabled())
+        self.assertTrue(sw.pick_running_action.isEnabled())
         self.assertEqual(self.sent, [])
 
-    def test_games_list_and_active_label_are_scoped_to_current_profile(self):
-        dialog = self.dialog()
-        self.w.status["game_profiles"] += [{"match": "desk.exe", "profile": "1"}]
-        for active in (None, {"match": "<game>&.exe", "profile": "7"}, {"match": "desk.exe", "profile": "1"}):
-            with self.subTest(active=active):
-                self.w.status["game_active"] = active
-                self.w.render()
-                self.assertEqual([dialog.bindings.item(i).text() for i in range(dialog.bindings.count())], ["game.exe"])
-                expected = i18n._("now: {game}").format(game=active["match"]) if active and active["profile"] == "7" else ""
-                self.assertEqual(dialog.game_now.text(), expected)
-                self.assertEqual(dialog.game_now.isHidden(), not bool(expected))
-                self.assertEqual(dialog.game_now.textFormat(), Qt.PlainText)
-        self.select("1")
-        self.assertEqual(dialog.bindings.item(0).text(), "desk.exe")
-        self.select(None)
-        self.assertTrue(dialog.games_card.isHidden())
+    def test_editor_points_to_the_settings_window(self):
+        editor = self.editor
+        self.assertEqual(editor.games_link.text(), i18n._("Games are in Settings"))
+        self.assertFalse(hasattr(editor, "games_card"))
+        editor.games_link.click()
+        self.assertIsNotNone(self.w.settings_window)
+        self.assertTrue(self.w.settings_window.isVisible())
+        self.w.settings_window.close()
 
     def key_state(self):
         self.w.status.update(aura_layout="strix17", aura_modes=["static", "keys", "breathe"],
@@ -2739,7 +3475,6 @@ class TestKeyboardProfiles(CardwireIsolation):
         self.assertIsNone(self.editor.profile_id)
         self.assertFalse(keys.dirty)
         self.assertEqual(keys.colors["esc"], [0, 0, 0])
-        self.assertTrue(self.editor.games_card.isHidden())
         self.assertEqual(self.w.kbd_profile.currentText(), i18n._("Default"))
 
     def test_staged_keys_mode_survives_status_without_writing_hardware(self):
@@ -2798,26 +3533,20 @@ class TestKeyboardProfiles(CardwireIsolation):
                 self.assertEqual((cmd, args["mode"], args["speed"], args["profile"]), ("set_aura", "keys", "fast", "7"))
                 self.assertEqual(args["keys"]["esc"], [5, 6, 7])
 
-    def test_games_list_scrolls_inside_editor_and_content_fits_at_1080p(self):
+    def test_editor_content_fits_at_1080p(self):
         from PySide6.QtCore import QRect
 
         self.key_state()
-        self.w.status["game_profiles"] = [{"match": f"game{i}.exe", "profile": "7"} for i in range(8)]
         self.editor.deleteLater()
         self.w.profile_editor = None
         screen_type = type(qa.primaryScreen())
         with patch.object(screen_type, "availableGeometry", return_value=QRect(0, 0, 1920, 1040)):
             editor = self.dialog()
             qa.processEvents()
-            games = editor.bindings
-            self.assertGreater(games.verticalScrollBar().maximum(), 0)
-            row_height = games.sizeHintForRow(0)
-            self.assertLessEqual(2 * row_height, games.viewport().height())
-            self.assertLessEqual(games.viewport().height(), 4 * row_height)
             self.assertEqual(editor.scroll.verticalScrollBar().maximum(), 0)
-            button = editor.add_game_button
-            self.assertTrue(button.isVisible())
-            bottom = button.mapTo(editor.scroll.viewport(), button.rect().bottomLeft())
+            link = editor.games_link
+            self.assertTrue(link.isVisible())
+            bottom = link.mapTo(editor.scroll.viewport(), link.rect().bottomLeft())
             self.assertTrue(editor.scroll.viewport().rect().contains(bottom))
             self.assertLessEqual(editor.frameGeometry().height(), 1040)
             margins = editor.layout().contentsMargins()
@@ -2826,7 +3555,7 @@ class TestKeyboardProfiles(CardwireIsolation):
             qa.processEvents()
             self.assertGreater(editor.scroll.verticalScrollBar().maximum(), 0)
             editor.scroll.verticalScrollBar().setValue(editor.scroll.verticalScrollBar().maximum())
-            bottom = button.mapTo(editor.scroll.viewport(), button.rect().bottomLeft())
+            bottom = link.mapTo(editor.scroll.viewport(), link.rect().bottomLeft())
             self.assertTrue(editor.scroll.viewport().rect().contains(bottom))
 
     def test_window_height_is_clamped_and_lighting_scrolls_on_a_short_screen(self):
@@ -2843,7 +3572,7 @@ class TestKeyboardProfiles(CardwireIsolation):
         scrollbar = editor.scroll.verticalScrollBar()
         self.assertGreater(scrollbar.maximum(), 0)
         scrollbar.setValue(scrollbar.maximum())
-        button = editor.add_game_button
+        button = editor.games_link
         bottom = button.mapTo(editor.scroll.viewport(), button.rect().bottomLeft())
         self.assertTrue(editor.scroll.viewport().rect().contains(bottom))
 
@@ -2873,17 +3602,16 @@ class TestKeyboardProfiles(CardwireIsolation):
         self.assertTrue(keys.dirty)
         self.assertEqual(keys.colors["esc"], [8, 7, 6])
 
-    def test_profile_change_or_close_ignores_pending_running_game_reply(self):
-        dialog = self.dialog()
-        for change in (lambda: self.select("1"), dialog.close):
-            self.select("7")
-            callbacks = []
-            with patch.object(G, "run_async", lambda fn, cb: callbacks.append(cb)):
-                dialog.pick_running()
-            change()
-            with patch.object(G.QInputDialog, "getItem") as choose:
-                callbacks[0]({"processes": ["game.exe"]})
-            choose.assert_not_called()
+    def test_close_ignores_pending_running_game_reply(self):
+        sw = self.settings_window()
+        callbacks = []
+        with patch.object(S, "run_async", lambda fn, cb: callbacks.append(cb)):
+            sw.pick_running()
+        self.select("1")                  # another keyboard profile does not touch the list of games
+        sw.close()
+        with patch.object(S.QInputDialog, "getItem") as choose:
+            callbacks[0]({"processes": ["game.exe"]})
+        choose.assert_not_called()
         self.assertEqual(self.sent, [])
 
     def test_editor_keeps_open_effect_and_speed_popups(self):
@@ -2932,19 +3660,16 @@ class TestKeyboardProfiles(CardwireIsolation):
         self.assertEqual(self.editor.kbd_level.value(), 3)
 
 
-    def test_missing_device_disables_inline_keyboard_and_game_menu(self):
+    def test_missing_device_disables_inline_keyboard_and_profile_menu(self):
         keys = self.key_state()
         self.w.status["aura_device"] = False
         self.w.render()
         for control in (keys.apply_button, keys.color_button, keys.off_button, keys.keyboard,
-                        self.editor.more_button, self.editor.add_game_button,
-                        self.editor.add_executable_action, self.editor.pick_running_action,
-                        *self.editor.profile_menu.actions()):
+                        self.editor.more_button, *self.editor.profile_menu.actions()):
             self.assertFalse(control.isEnabled())
         self.w.status["aura_device"] = True
         self.w.render()
-        for control in (keys.apply_button, keys.keyboard, self.editor.add_executable_action,
-                        self.editor.pick_running_action):
+        for control in (keys.apply_button, keys.keyboard):
             self.assertTrue(control.isEnabled())
 
 
@@ -3032,7 +3757,7 @@ class TestAuraZonesAndFollowModes(CardwireIsolation):
 
 
 def screen_job_inline(fn, cb=None):
-    """run_async stand-in: the kscreen-doctor read runs at once, other jobs are dropped."""
+    """run_async stand-in: the display tool read runs at once, other jobs are dropped."""
     if fn is A.screen.internal:
         cb(fn())
 
@@ -3087,8 +3812,10 @@ class TestScreenOffTheUiThread(CardwireIsolation):
                     QThreadPool.globalInstance().waitForDone(10)
                     qa.processEvents()
                 self.assertEqual(w.screen_rates, [60, 240])
-                self.assertEqual(len(threads), 1)
-                self.assertIsNot(threads[0], threading.main_thread())
+                # windows left by earlier tests may retry their own read meanwhile (a slow machine
+                # stretches this loop), so every read is checked rather than counted
+                self.assertTrue(threads)
+                self.assertTrue(all(t is not threading.main_thread() for t in threads))
                 self.assertFalse(w.screen_row.isHidden())
             finally:
                 w.quitting = True
@@ -3123,7 +3850,13 @@ class TestScreenJson(CardwireIsolation):
     def internal_for(self, stdout):
         from boreas.gui import screen
         result = screen.subprocess.CompletedProcess([], 0, stdout, "")
-        with patch.object(screen.shutil, "which", return_value="/usr/bin/kscreen-doctor"), \
+        # Pin a KDE Wayland session: the backend order depends on the session, and this class
+        # tests the kscreen-doctor parser whatever desktop the developer runs.
+        clean = {k: v for k, v in os.environ.items() if k not in _SESSION_VARS}
+        clean.update({"XDG_CURRENT_DESKTOP": "KDE", "XDG_SESSION_TYPE": "wayland",
+                      "WAYLAND_DISPLAY": "wayland-0"})
+        with patch.dict(os.environ, clean, clear=True), \
+                patch.object(screen.shutil, "which", return_value="/usr/bin/kscreen-doctor"), \
                 patch.object(screen.subprocess, "run", return_value=result):
             return screen.internal()
 
@@ -3146,7 +3879,301 @@ class TestScreenJson(CardwireIsolation):
                   '{"id": "1", "size": {"width": 2560, "height": 1600}, "refreshRate": 60.0},'
                   '{"id": "2", "size": {"width": 2560, "height": 1600}, "refreshRate": 239.97}]}]}')
         self.assertEqual(self.internal_for(stdout),
-                         {"name": "eDP-1", "current": 240, "rates": {60: "1", 240: "2"}})
+                         {"name": "eDP-1", "current": 240, "rates": {60: "1", 240: "2"}, "backend": "kscreen"})
+
+
+GDCTL_SHOW = """Monitors:
+├──Monitor eDP-1 (Built-in display)
+│  ├──Vendor: BOE
+│  ├──Current mode
+│  │  └──2560x1600@240.000
+│  ├──Supported color modes: 1
+│  └──Modes (3)
+│     ├──2560x1600@240.000
+│     │  ├──Dimension: 2560x1600
+│     │  ├──Refresh rate: 240.000
+│     │  └──Properties: (2)
+│     │     ├──is-current ⇒  yes
+│     │     └──is-preferred ⇒  yes
+│     ├──2560x1600@165.003
+│     │  └──Refresh rate: 165.003
+│     └──1920x1200@60.000
+│        └──Refresh rate: 60.000
+└──Monitor HDMI-1 (DELL U2720Q)
+   └──Modes (1)
+      └──3840x2160@60.000
+         └──Properties: (1)
+            └──is-current ⇒  yes
+Logical monitors:
+├──Logical monitor #1
+│  ├──Position: (0, 0)
+│  ├──Scale: 1.6666666269302368
+│  ├──Transform: normal
+│  ├──Primary: yes
+│  └──Monitors: (1)
+│     └──Monitor eDP-1 (Built-in display)
+└──Logical monitor #2
+   ├──Position: (1536, 0)
+   ├──Scale: 2
+   ├──Transform: 90
+   ├──Primary: no
+   └──Monitors: (1)
+      └──Monitor HDMI-1 (DELL U2720Q)
+"""
+
+WLR_JSON = """[{"name": "HDMI-A-1", "enabled": true, "modes": [{"width": 1920, "height": 1080, "refresh": 60.0,
+  "preferred": true, "current": true}]},
+ {"name": "eDP-1", "enabled": true, "scale": 1.25, "position": {"x": 0, "y": 0}, "transform": "normal",
+  "modes": [{"width": 2560, "height": 1440, "refresh": 240.0, "preferred": true, "current": true},
+            {"width": 2560, "height": 1440, "refresh": 165.003, "preferred": false, "current": false},
+            {"width": 1920, "height": 1080, "refresh": 60.0, "preferred": false, "current": false}]}]"""
+
+HYPR_JSON = """[{"id": 0, "name": "eDP-1", "width": 2560, "height": 1440, "refreshRate": 240.00000,
+  "x": 0, "y": 0, "scale": 1.25, "transform": 0, "disabled": false, "vrr": false,
+  "availableModes": ["2560x1440@240.00Hz", "2560x1440@165.00Hz", "1920x1080@60.00Hz"]}]"""
+
+XRANDR_QUERY = """Screen 0: minimum 8 x 8, current 4480 x 1440, maximum 32767 x 32767
+eDP-1 connected primary 2560x1440+0+0 (normal left inverted right x axis y axis) 345mm x 194mm
+   2560x1440    239.88*+ 165.00  
+   1920x1080     60.00  
+HDMI-1 connected 1920x1080+2560+0 (normal left inverted right x axis y axis) 527mm x 296mm
+   1920x1080     60.00*+
+"""
+
+XRANDR_LOWER = """Screen 0: minimum 8 x 8, current 2560 x 1440, maximum 32767 x 32767
+eDP-1 connected primary 2560x1440+0+0 (normal left inverted right x axis y axis) 345mm x 194mm
+   2560x1440    240.00 +  60.00*
+   1920x1080     60.00  
+"""
+
+_SESSION_VARS = ("XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY",
+                 "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK")
+
+
+class TestScreenBackends(CardwireIsolation):
+    """Each display tool is read and written from fixed output: only KDE can be checked live here."""
+
+    WAYLAND = {"XDG_SESSION_TYPE": "wayland", "WAYLAND_DISPLAY": "wayland-1"}
+    X11 = {"XDG_SESSION_TYPE": "x11", "DISPLAY": ":0"}
+
+    def run_for(self, env, outputs, call, *args):
+        """outputs: {(tool, subcommand): stdout or (returncode, stdout)}; tools not in it are not installed."""
+        from boreas.gui import screen
+        self.calls = []
+        tools = {key[0] for key in outputs}
+
+        def run(argv, **kw):
+            self.calls.append(list(argv))
+            out = outputs.get(tuple(argv[:2]), "")
+            rc, out = out if isinstance(out, tuple) else (0, out)
+            return screen.subprocess.CompletedProcess(argv, rc, out, "")
+        clean = {k: v for k, v in os.environ.items() if k not in _SESSION_VARS}
+        clean.update(env)
+        with patch.dict(os.environ, clean, clear=True), \
+                patch.object(screen.shutil, "which", lambda n: "/usr/bin/" + n if n in tools else None), \
+                patch.object(screen.subprocess, "run", side_effect=run):
+            return getattr(screen, call)(*args)
+
+    def tools_called(self):
+        return [c[0] for c in self.calls]
+
+    # ---- sway and other wlroots desktops
+    def test_wlr_randr_reads_the_panel_rates_at_the_current_size(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="sway")
+        info = self.run_for(env, {("wlr-randr", "--json"): WLR_JSON}, "internal")
+        self.assertEqual(info, {"name": "eDP-1", "current": 240, "backend": "wlr-randr",
+                                "rates": {240: "2560x1440@240.000Hz", 165: "2560x1440@165.003Hz"}})
+
+    def test_wlr_randr_sets_only_the_mode(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="sway")
+        out = {("wlr-randr", "--json"): WLR_JSON, ("wlr-randr", "--output"): ""}
+        self.assertTrue(self.run_for(env, out, "set_rate", 165))
+        self.assertEqual(self.calls[-1], ["wlr-randr", "--output", "eDP-1", "--mode", "2560x1440@165.003Hz"])
+        out[("wlr-randr", "--output")] = (1, "")
+        self.assertFalse(self.run_for(env, out, "set_rate", 165))
+
+    def test_current_rate_is_not_written_again(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="sway")
+        self.assertTrue(self.run_for(env, {("wlr-randr", "--json"): WLR_JSON}, "set_rate", 240))
+        self.assertEqual(self.calls, [["wlr-randr", "--json"]])
+
+    def test_old_wlr_randr_without_json_gives_none(self):
+        env = dict(self.WAYLAND, SWAYSOCK="/run/user/1000/sway-ipc.sock")
+        self.assertIsNone(self.run_for(env, {("wlr-randr", "--json"): (1, "")}, "internal"))
+        self.assertIsNone(self.run_for(env, {("wlr-randr", "--json"): "eDP-1 \"BOE\"\n  Enabled: yes"}, "internal"))
+
+    def test_budgie_on_labwc_is_not_taken_for_gnome(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="Budgie:GNOME")
+        info = self.run_for(env, {("wlr-randr", "--json"): WLR_JSON, ("gdctl", "show"): ""}, "internal")
+        self.assertEqual(info["backend"], "wlr-randr")
+
+    # ---- Hyprland
+    def test_hyprctl_reads_and_keeps_position_and_scale(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="Hyprland", HYPRLAND_INSTANCE_SIGNATURE="abc")
+        out = {("hyprctl", "monitors"): HYPR_JSON, ("hyprctl", "keyword"): "ok\n"}
+        info = self.run_for(env, out, "internal")
+        self.assertEqual(info, {"name": "eDP-1", "current": 240, "backend": "hyprctl",
+                                "rates": {240: "2560x1440@240.00", 165: "2560x1440@165.00"}})
+        self.assertTrue(self.run_for(env, out, "set_rate", 165))
+        self.assertEqual(self.calls[-1], ["hyprctl", "keyword", "monitor", "eDP-1,2560x1440@165.00,0x0,1.25"])
+
+    def test_hyprctl_error_text_is_a_failure(self):
+        env = dict(self.WAYLAND, HYPRLAND_INSTANCE_SIGNATURE="abc")
+        out = {("hyprctl", "monitors"): HYPR_JSON, ("hyprctl", "keyword"): "Invalid monitor rule\n"}
+        self.assertFalse(self.run_for(env, out, "set_rate", 165))
+
+    def test_hyprctl_keeps_a_rotated_panel_rotated(self):
+        env = dict(self.WAYLAND, HYPRLAND_INSTANCE_SIGNATURE="abc")
+        out = {("hyprctl", "monitors"): HYPR_JSON.replace('"transform": 0', '"transform": 1'),
+               ("hyprctl", "keyword"): "ok"}
+        self.assertTrue(self.run_for(env, out, "set_rate", 165))
+        self.assertEqual(self.calls[-1][-1], "eDP-1,2560x1440@165.00,0x0,1.25,transform,1")
+
+    def test_hyprland_falls_back_to_wlr_randr_and_then_to_nothing(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="Hyprland")
+        self.assertEqual(self.run_for(env, {("wlr-randr", "--json"): WLR_JSON}, "internal")["backend"], "wlr-randr")
+        self.assertIsNone(self.run_for(env, {}, "internal"))
+        self.assertEqual(self.calls, [])
+
+    # ---- GNOME 48+
+    def test_gdctl_reads_the_current_mode_and_rates(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="GNOME")
+        info = self.run_for(env, {("gdctl", "show"): GDCTL_SHOW}, "internal")
+        self.assertEqual(info, {"name": "eDP-1", "current": 240, "backend": "gdctl",
+                                "rates": {240: "2560x1600@240.000", 165: "2560x1600@165.003"}})
+
+    def test_gdctl_set_gives_every_logical_monitor_again(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="ubuntu:GNOME")
+        out = {("gdctl", "show"): GDCTL_SHOW, ("gdctl", "set"): ""}
+        self.assertTrue(self.run_for(env, out, "set_rate", 165))
+        self.assertEqual(self.calls[-1], [
+            "gdctl", "set",
+            "--logical-monitor", "--primary", "--x", "0", "--y", "0", "--scale", "1.6666666269302368",
+            "--monitor", "eDP-1", "--mode", "2560x1600@165.003",
+            "--logical-monitor", "--x", "1536", "--y", "0", "--scale", "2", "--transform", "90",
+            "--monitor", "HDMI-1", "--mode", "3840x2160@60.000"])
+        self.assertNotIn("--persistent", self.calls[-1])
+
+    def test_gdctl_layout_that_cannot_be_read_is_never_written(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="GNOME")
+        broken = (GDCTL_SHOW.replace("Position: (1536, 0)", "Position: somewhere"),
+                  GDCTL_SHOW.replace("Monitor HDMI-1 (DELL U2720Q)\n   └──Modes", "Monitor HDMI-1\n   └──Nodes"),
+                  GDCTL_SHOW.split("Logical monitors:")[0],
+                  "", "Monitors:\nLogical monitors:\n")
+        for text in broken:
+            with self.subTest(text=text[-60:]):
+                out = {("gdctl", "show"): text, ("gdctl", "set"): ""}
+                self.assertFalse(self.run_for(env, out, "set_rate", 165))
+                self.assertNotIn(["gdctl", "set"], [c[:2] for c in self.calls])
+
+    def test_gnome_never_runs_kscreen_doctor(self):
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="GNOME")
+        out = {("kscreen-doctor", "-j"): "{}", ("gdctl", "show"): GDCTL_SHOW}
+        self.assertEqual(self.run_for(env, out, "internal")["backend"], "gdctl")
+        self.assertNotIn("kscreen-doctor", self.tools_called())
+
+    # ---- X11
+    def test_xrandr_reads_the_panel_on_x11(self):
+        env = dict(self.X11, XDG_CURRENT_DESKTOP="XFCE")
+        out = {("xrandr", "--query"): XRANDR_QUERY, ("xrandr", "--output"): ""}
+        info = self.run_for(env, out, "internal")
+        self.assertEqual(info, {"name": "eDP-1", "current": 240, "backend": "xrandr",
+                                "rates": {240: "239.88", 165: "165.00"}})
+        self.assertTrue(self.run_for(env, out, "set_rate", 165))
+        self.assertEqual(self.calls[-1], ["xrandr", "--output", "eDP-1", "--mode", "2560x1440", "--rate", "165.00"])
+
+    def test_xrandr_lone_preferred_flag_is_not_a_rate(self):
+        env = dict(self.X11)
+        info = self.run_for(env, {("xrandr", "--query"): XRANDR_LOWER}, "internal")
+        self.assertEqual(info, {"name": "eDP-1", "current": 60, "backend": "xrandr",
+                                "rates": {60: "60.00", 240: "240.00"}})
+
+    def test_kde_on_x11_falls_back_to_xrandr(self):
+        env = dict(self.X11, XDG_CURRENT_DESKTOP="KDE")
+        self.assertEqual(self.run_for(env, {("xrandr", "--query"): XRANDR_QUERY}, "internal")["backend"], "xrandr")
+
+    def test_xrandr_is_never_run_under_wayland(self):
+        for desktop in ("", "sway", "GNOME", "KDE", "Hyprland", "X-Cinnamon"):
+            with self.subTest(desktop=desktop):
+                env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP=desktop)
+                self.assertIsNone(self.run_for(env, {("xrandr", "--query"): XRANDR_QUERY}, "internal"))
+                self.assertNotIn("xrandr", self.tools_called())
+
+    # ---- every backend
+    def test_poisoned_output_name_is_refused(self):
+        cases = (
+            (dict(self.WAYLAND, XDG_CURRENT_DESKTOP="sway"), ("wlr-randr", "--json"), WLR_JSON),
+            (dict(self.WAYLAND, HYPRLAND_INSTANCE_SIGNATURE="abc"), ("hyprctl", "monitors"), HYPR_JSON),
+            (dict(self.WAYLAND, XDG_CURRENT_DESKTOP="GNOME"), ("gdctl", "show"), GDCTL_SHOW),
+            (dict(self.X11), ("xrandr", "--query"), XRANDR_QUERY),
+        )
+        for env, key, text in cases:
+            with self.subTest(tool=key[0]):
+                self.assertIsNone(self.run_for(env, {key: text.replace("eDP-1", "eDP-1;rm")}, "internal"))
+                self.assertFalse(self.run_for(env, {key: text.replace("eDP-1", "eDP-1;rm")}, "set_rate", 165))
+                self.assertEqual(len(self.calls), 1)  # read only, nothing written
+
+    def test_poisoned_mode_handle_is_refused(self):
+        env = dict(self.WAYLAND, HYPRLAND_INSTANCE_SIGNATURE="abc")
+        text = HYPR_JSON.replace('"2560x1440@165.00Hz"', '"2560x1440@165.00Hz", "2560x1440@1.0Hz,;rm"')
+        info = self.run_for(env, {("hyprctl", "monitors"): text}, "internal")
+        self.assertEqual(sorted(info["rates"]), [165, 240])  # a mode that does not parse is left out
+        kscreen = ('{"outputs": [{"enabled": true, "name": "eDP-1", "currentModeId": "2", "modes": ['
+                   '{"id": "1;rm", "size": {"width": 2560, "height": 1600}, "refreshRate": 60.0},'
+                   '{"id": "2", "size": {"width": 2560, "height": 1600}, "refreshRate": 239.97}]}]}')
+        env = dict(self.WAYLAND, XDG_CURRENT_DESKTOP="KDE")
+        self.assertIsNone(self.run_for(env, {("kscreen-doctor", "-j"): kscreen}, "internal"))
+        self.assertFalse(self.run_for(env, {("kscreen-doctor", "-j"): kscreen}, "set_rate", 60))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_broken_or_empty_output_gives_none_everywhere(self):
+        cases = (
+            (dict(self.WAYLAND, XDG_CURRENT_DESKTOP="sway"), ("wlr-randr", "--json")),
+            (dict(self.WAYLAND, HYPRLAND_INSTANCE_SIGNATURE="abc"), ("hyprctl", "monitors")),
+            (dict(self.WAYLAND, XDG_CURRENT_DESKTOP="GNOME"), ("gdctl", "show")),
+            (dict(self.X11), ("xrandr", "--query")),
+            (dict(self.WAYLAND, XDG_CURRENT_DESKTOP="KDE"), ("kscreen-doctor", "-j")),
+        )
+        junk = ("", "null", "{}", "[]", "[5]", "[{}]", '[{"name": "eDP-1", "enabled": true, "modes": 3}]',
+                '[{"name": "eDP-1", "width": "wide", "availableModes": 1}]', "\x00\xff garbage", "Monitors:\n")
+        for env, key in cases:
+            for text in junk:
+                with self.subTest(tool=key[0], text=text):
+                    self.assertIsNone(self.run_for(env, {key: text}, "internal"))
+                    self.assertFalse(self.run_for(env, {key: text}, "set_rate", 60))
+
+    def test_one_broken_tool_does_not_hide_the_next(self):
+        out = {("kscreen-doctor", "-j"): '{"outputs": [{"enabled": true}]}', ("wlr-randr", "--json"): WLR_JSON}
+        info = self.run_for(dict(self.WAYLAND), out, "internal")
+        self.assertEqual(info["backend"], "wlr-randr")
+        self.assertEqual(self.tools_called(), ["kscreen-doctor", "wlr-randr"])
+
+    def test_unknown_session_still_tries_kscreen_first(self):
+        stdout = ('{"outputs": [{"enabled": true, "name": "eDP-1", "currentModeId": "2", "modes": ['
+                  '{"id": "1", "size": {"width": 2560, "height": 1600}, "refreshRate": 60.0},'
+                  '{"id": "2", "size": {"width": 2560, "height": 1600}, "refreshRate": 239.97}]}]}')
+        for env in ({}, dict(self.WAYLAND), dict(self.WAYLAND, XDG_CURRENT_DESKTOP="KDE")):
+            with self.subTest(env=env):
+                out = {("kscreen-doctor", "-j"): stdout, ("kscreen-doctor", "output.eDP-1.mode.1"): "",
+                       ("xrandr", "--query"): XRANDR_QUERY}
+                self.assertEqual(self.run_for(env, out, "internal")["backend"], "kscreen")
+                self.assertTrue(self.run_for(env, out, "set_rate", 60))
+                self.assertEqual(self.calls[-1], ["kscreen-doctor", "output.eDP-1.mode.1"])
+
+    def test_tools_get_the_c_locale_and_a_timeout(self):
+        from boreas.gui import screen
+        seen = []
+
+        def run(argv, **kw):
+            seen.append(kw)
+            return screen.subprocess.CompletedProcess(argv, 0, WLR_JSON, "")
+        with patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "sway"}), \
+                patch.object(screen.shutil, "which", lambda n: "/usr/bin/" + n), \
+                patch.object(screen.subprocess, "run", side_effect=run):
+            screen.set_rate(165)
+        self.assertEqual([k["timeout"] for k in seen], [screen.READ_TIMEOUT, screen.WRITE_TIMEOUT])
+        self.assertTrue(all(k["env"]["LC_ALL"] == "C" for k in seen))
+        self.assertTrue(all("shell" not in k for k in seen))
 
 
 class TestScreenRate(CardwireIsolation):
@@ -3509,7 +4536,7 @@ class TestKeyControls(CardwireIsolation):
             self.w = A.MainWindow()
         self.w.timer.stop()
         self.w.status = {**TestHeldSelection.STATUS, "keys_listening": False,
-                         "rog_key": "open", "fan_key": "next_mode"}
+                         "rog_key": "open", "fan_key": "next_mode", "aura_key": "none"}
         self.w.busy = False
         self.jobs.clear()
 
@@ -3523,92 +4550,92 @@ class TestKeyControls(CardwireIsolation):
         window.tray.hide()
         window.close()
 
-    def test_more_row_opens_a_window_of_its_own_and_reuses_it(self):
+    def settings_window(self):
+        self.w.open_settings()
+        return self.w.settings_window
+
+    def test_keys_card_is_in_the_settings_window_and_the_more_row_is_gone(self):
         w = self.w
         w.status.update(aura_layout="strix17", keys_listening=True)
         w.render()
         w.show()
-        self.assertTrue(w.kbd_more_button.isVisible())
-        self.assertEqual(w.kbd_more_button.accessibleName(), i18n._("More"))
-        self.assertFalse(w.kbd_more_button.isCheckable())
-        self.assertEqual(w.kbd_more_chevron.text(), "›")
-        window = w.more_window
-        self.assertFalse(window.isVisible())
-        self.assertTrue(all(not combo.isVisible() for combo in (w.rog_key, w.fan_key, w.fan_led)))
-        card_height = w.kbd_card.sizeHint().height()
-        QTest.mouseClick(w.kbd_more_button, Qt.LeftButton, pos=w.kbd_more_button.rect().center())
+        self.assertFalse(hasattr(w, "kbd_more_button"))
+        self.assertFalse(hasattr(w, "more_window"))
+        sw = self.settings_window()
         qa.processEvents()
-        self.assertTrue(window.isVisible())
-        self.assertTrue(window.isWindow())
-        self.assertIsNone(window.parent())                   # not hidden with the main window
-        self.assertFalse(window.isModal())
-        self.assertEqual(window.windowTitle(), i18n._("More"))
-        self.assertTrue(all(combo.isVisible() for combo in (w.rog_key, w.fan_key, w.fan_led)))
-        self.assertEqual(w.kbd_card.sizeHint().height(), card_height)    # the card never grows
-        w.kbd_more_button.click()
-        self.assertIs(w.more_window, window)
-        self.assertTrue(window.isVisible())
-        window.close()
-        self.assertFalse(window.isVisible())
+        self.assertTrue(sw.isWindow())
+        self.assertIsNone(sw.parent())                       # not hidden with the main window
+        self.assertFalse(sw.isModal())
+        self.assertEqual(sw.windowTitle(), i18n._("Settings"))
+        sw.show_page("keyboard")
+        self.assertTrue(all(combo.isVisible() for combo in (sw.rog_key, sw.fan_key, sw.fan_led)))
+        self.assertIs(sw.keys_card.window(), sw)
+        self.w.open_settings()
+        self.assertIs(w.settings_window, sw)                 # reused
+        sw.close()
+        self.assertFalse(sw.isVisible())
 
-    def test_more_is_hidden_and_its_window_closed_when_no_row_is_available(self):
+    def test_keys_card_is_hidden_when_no_row_is_available(self):
         w = self.w
         w.show()
-        w.render()
-        self.assertTrue(w.kbd_more.isHidden())
+        sw = self.settings_window()
+        self.assertTrue(sw.keys_card.isHidden())
         w.status["keys_listening"] = True
         w.render()
-        w.kbd_more_button.click()
-        self.assertTrue(w.more_window.isVisible())
+        self.assertFalse(sw.keys_card.isHidden())
         w.status["keys_listening"] = False
         w.render()
-        self.assertTrue(w.kbd_more.isHidden())
-        self.assertFalse(w.more_window.isVisible())
+        self.assertTrue(sw.keys_card.isHidden())
         w.status["aura_layout"] = "strix17"
         w.render()
-        self.assertFalse(w.kbd_more.isHidden())
-        w.kbd_more_button.click()
-        self.assertTrue(w.fan_led.isVisible())
-        self.assertFalse(w.rog_key.isVisible())
+        self.assertFalse(sw.keys_card.isHidden())
+        sw.show_page("keyboard")
+        self.assertTrue(sw.fan_led.isVisible())
+        self.assertFalse(sw.rog_key.isVisible())
 
-    def test_more_window_follows_status_and_fits_its_rows(self):
+    def test_settings_window_follows_status_and_fits_its_rows(self):
         w = self.w
         w.status.update(aura_layout="strix17", keys_listening=True, fan_led="mode", rog_key="open")
-        w.render()
         w.show()
-        w.kbd_more_button.click()
+        sw = self.settings_window()
         qa.processEvents()
-        tall = w.more_window.height()
-        self.assertEqual(w.more_window.width(), A.u(560))
+        tall = sw.height()
         w.status = {**w.status, "fan_led": "off", "rog_key": "none"}
         w.render()
-        self.assertEqual((w.fan_led.currentData(), w.rog_key.currentData()), ("off", "none"))
+        self.assertEqual((sw.fan_led.currentData(), sw.rog_key.currentData()), ("off", "none"))
         w.status = {**w.status, "keys_listening": False}     # only the Fan key color is left
         w.render()
         qa.processEvents()
-        self.assertLess(w.more_window.height(), tall)
-        self.assertTrue(w.fan_led_line.isHidden())           # no line above a first row
+        self.assertLessEqual(sw.height(), tall)
+        self.assertTrue(sw.fan_led_line.isHidden())          # no line above a first row
 
     def test_key_combos_hidden_without_listener_and_shown_with_listener(self):
         self.w.show()
-        self.w.render()
-        self.assertTrue(all(widget.isHidden() for widget in self.w.key_rows))
+        sw = self.settings_window()
+        self.assertTrue(all(widget.isHidden() for widget in sw.key_rows))
         self.w.status["keys_listening"] = True
         self.w.render()
-        self.w.kbd_more_button.click()
-        self.assertTrue(all(widget.isVisible() for widget in self.w.key_rows))
-        self.assertEqual(self.w.rog_key.currentData(), "open")
-        self.assertEqual(self.w.fan_key.currentData(), "next_mode")
+        sw.show_page("keyboard")
+        self.assertTrue(all(widget.isVisible() for widget in sw.key_rows))
+        self.assertEqual(sw.rog_key.currentData(), "open")
+        self.assertEqual(sw.fan_key.currentData(), "next_mode")
         self.w.status["keys_listening"] = False
         self.w.render()
-        self.assertTrue(all(widget.isHidden() for widget in self.w.key_rows))
+        self.assertTrue(all(widget.isHidden() for widget in sw.key_rows))
 
     def test_key_combos_send_all_actions_with_hold(self):
         sent = []
         self.w.action = lambda cmd, **kw: sent.append((cmd, kw))
-        for key, choices in (("rog_key", ("open", "next_mode", "none")),
+        # every action available: the service runs all of its own, audio tools and refresh rates are there
+        self.w.status.update(keys_listening=True, key_actions=list(S.SERVICE_KEY_ACTIONS))
+        self.w.screen_rates = [60, 240]
+        everything = ("open", "next_mode", "mic_mute", "speaker_mute", "camera", "touchpad", "overdrive",
+                      "refresh_rate", "kbd_brightness", "next_effect", "none")
+        with patch.object(S.sessionactions, "audio_available", return_value=True):
+            sw = self.settings_window()
+        for key, choices in (("rog_key", everything), ("aura_key", everything),
                              ("fan_key", ("next_mode", "none")), ("fan_led", ("mode", "off"))):
-            combo = getattr(self.w, key)
+            combo = getattr(sw, key)
             self.assertEqual(combo.count(), len(choices))
             for value in choices:
                 index = combo.findData(value)
@@ -3620,66 +4647,67 @@ class TestKeyControls(CardwireIsolation):
         w = self.w
         w.show()
         w.status["keys_listening"] = True
-        w.render()
-        w.kbd_more_button.click()
-        self.assertTrue(w.fan_led_row.isHidden())
-        self.assertTrue(w.fan_led_line.isHidden())
+        sw = self.settings_window()
+        self.assertTrue(sw.fan_led_row.isHidden())
+        self.assertTrue(sw.fan_led_line.isHidden())
         w.status.update(aura_layout="strix17", keys_listening=False)
         w.render()
-        self.assertTrue(w.fan_led_row.isVisible())
-        self.assertTrue(w.fan_led_line.isHidden())           # alone in the window: no line above it
+        sw.show_page("keyboard")
+        self.assertTrue(sw.fan_led_row.isVisible())
+        self.assertTrue(sw.fan_led_line.isHidden())          # alone in the card: no line above it
         w.status["keys_listening"] = True
         w.render()
-        self.assertTrue(w.fan_led_line.isVisible())
+        self.assertTrue(sw.fan_led_line.isVisible())
         w.status["keys_listening"] = False
         w.render()
-        self.assertEqual(w.fan_led.currentData(), "mode")
-        self.assertEqual([w.fan_led.itemText(i) for i in range(w.fan_led.count())],
+        self.assertEqual(sw.fan_led.currentData(), "mode")
+        self.assertEqual([sw.fan_led.itemText(i) for i in range(sw.fan_led.count())],
                          [i18n._("Follows mode"), i18n._("Off")])
         w.status["aura_layout"] = None
         w.render()
-        self.assertTrue(w.fan_led_row.isHidden())
-        self.assertTrue(w.fan_led_line.isHidden())
+        self.assertTrue(sw.fan_led_row.isHidden())
+        self.assertTrue(sw.fan_led_line.isHidden())
 
     def test_fan_led_selection_is_held_until_fresh_status(self):
         w = self.w
         w.status.update(aura_layout="strix17", fan_led="mode")
+        sw = self.settings_window()
+        index = sw.fan_led.findData("off")
+        sw.fan_led.setCurrentIndex(index)
+        sw.fan_led.activated.emit(index)
         w.render()
-        index = w.fan_led.findData("off")
-        w.fan_led.setCurrentIndex(index)
-        w.fan_led.activated.emit(index)
-        w.render()
-        self.assertEqual(w.fan_led.currentData(), "off")
+        self.assertEqual(sw.fan_led.currentData(), "off")
         request, done = self.jobs.pop(0)
         with patch.object(A, "call", return_value={}) as call:
             done(request())
             call.assert_called_once_with("set_fan_led", value="off", timeout=90)
         _, fresh = self.jobs.pop(0)
         fresh({**w.status, "fan_led": "mode"})
-        self.assertEqual(w.fan_led.currentData(), "mode")
+        self.assertEqual(sw.fan_led.currentData(), "mode")
         self.assertNotIn("fan_led", w.hold)
 
     def test_key_combo_choice_is_held_until_fresh_status_after_action(self):
         self.w.status["keys_listening"] = True
+        sw = self.settings_window()
+        sw.rog_key.setCurrentIndex(sw.rog_key.findData("next_mode"))
+        sw.rog_key.activated.emit(sw.rog_key.currentIndex())
         self.w.render()
-        self.w.rog_key.setCurrentIndex(self.w.rog_key.findData("next_mode"))
-        self.w.rog_key.activated.emit(self.w.rog_key.currentIndex())
-        self.w.render()
-        self.assertEqual(self.w.rog_key.currentData(), "next_mode")
+        self.assertEqual(sw.rog_key.currentData(), "next_mode")
         _, done = self.jobs.pop(0)
         done({})
         _, fresh = self.jobs.pop(0)
         fresh({**self.w.status, "rog_key": "none"})
-        self.assertEqual(self.w.rog_key.currentData(), "none")
+        self.assertEqual(sw.rog_key.currentData(), "none")
         self.assertNotIn("rog_key", self.w.hold)
 
     def test_render_updates_key_combos_without_sending_actions(self):
+        sw = self.settings_window()
         self.w.status.update(keys_listening=True, rog_key="none", fan_key="none")
         with patch.object(self.w, "action") as action:
             self.w.render()
         action.assert_not_called()
-        self.assertEqual(self.w.rog_key.currentData(), "none")
-        self.assertEqual(self.w.fan_key.currentData(), "none")
+        self.assertEqual(sw.rog_key.currentData(), "none")
+        self.assertEqual(sw.fan_key.currentData(), "none")
 
     def test_waiter_ignores_old_counter_and_queues_show_on_gui_thread(self):
         initialized, waiting, grow = threading.Event(), threading.Event(), threading.Event()
@@ -3748,5 +4776,2819 @@ class TestKeyControls(CardwireIsolation):
         show.assert_not_called()
 
 
+class TestSettingsWindow(CardwireIsolation):
+    """The Settings window: built from a fake status, every command recorded, nothing reaches the service."""
+
+    GPU = {"mode": "standard", "has_eco": True, "has_optimized": True, "has_mux": True, "has_smart": False,
+           "pending_reboot": False, "backend": "firmware"}
+    FULL = {**TestHeldSelection.STATUS,
+            "mode_ac": 1, "mode_battery": 2, "game_mode": None, "game_profile": None, "battery_kbd_profile": None,
+            "aura_device": True, "game_rules": True,
+            "kbd_profiles": [{"id": "1", "name": "Desk"}, {"id": "7", "name": "Gaming"}], "kbd_profile_active": "1",
+            "game_profiles": [{"match": "game.exe", "profile": "7", "mode": 1},
+                              {"match": "desk&co.exe", "profile": None, "mode": None}],
+            "game_active": {"match": "game.exe", "profile": "7", "mode": 1},
+            "gpu": GPU, "gpu_target": "standard",
+            "battery": {"capacity": 70, "limit": 80, "status": "Discharging", "power_w": 9.5, "health": 79,
+                        "energy_full_wh": 52.34, "energy_design_wh": 66.0, "cycles": 212, "minutes_left": 125,
+                        "full_once": False},
+            "keys_listening": True, "aura_layout": "strix17", "rog_key": "open", "fan_key": "next_mode",
+            "fan_led": "mode"}
+    # a service from before the window: none of the new fields
+    OLD = {**TestHeldSelection.STATUS, "mode_ac": 0, "mode_battery": 2,
+           "game_profiles": [{"match": "game.exe", "profile": "7"}], "game_active": None}
+
+    def setUp(self):
+        super().setUp()
+        for target, name, value in ((A, "run_async", lambda *a, **k: None),):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with patch.object(A, "QSettings", lambda *args: FakeSettings()), \
+                patch.object(A.QTimer, "singleShot", lambda *args: None):
+            self.w = A.MainWindow()
+        self.w.timer.stop()
+        self.w.update_timer.stop()
+        self.w.busy = False
+        self.w.status = dict(self.FULL)
+        self.sent = []
+        self.w.action = lambda cmd, after=None, **kw: self.sent.append((cmd, kw))
+        self.w._apply_rate = lambda hz: self.sent.append(("apply_rate", hz))
+        self.w.render()
+        self.sw = None
+
+    def tearDown(self):
+        if self.w.settings_window is not None:
+            self.w.settings_window.close()
+        self.w.quitting = True
+        self.w.tray.hide()
+        self.w.close()
+
+    def window(self, status=None):
+        if status is not None:
+            self.w.status = dict(status)
+        self.w.open_settings()
+        self.sw = self.w.settings_window
+        return self.sw
+
+    @staticmethod
+    def pick(combo, data):
+        index = next(i for i in range(combo.count()) if combo.itemData(i) == data)
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+
+    @staticmethod
+    def items(combo):
+        return [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())]
+
+    # ---- building ----
+
+    def test_builds_from_a_full_status(self):
+        sw = self.window()
+        self.assertEqual(sw.windowTitle(), i18n._("Settings"))
+        self.assertTrue(sw.isWindow() and not sw.isModal() and sw.objectName() == "root")
+        self.assertEqual(sw.game_now.text(), i18n._("now: {game}").format(game="game.exe"))
+        self.assertEqual((sw.mode_ac.currentData(), sw.mode_battery.currentData(), sw.mode_game.currentData()),
+                         (1, 2, None))
+        self.assertEqual(self.items(sw.mode_game)[0], (i18n._("Unchanged"), None))
+        self.assertEqual([t for t, _d in self.items(sw.mode_ac)],
+                         [i18n._("Sessiz") if False else i18n.mode_name(m) for m in self.FULL["modes"]])
+        for combo in (sw.gpu_ac, sw.gpu_battery, sw.kbd_ac, sw.kbd_battery, sw.kbd_game):
+            self.assertTrue(combo.isVisible(), combo)
+        self.assertEqual(sw.kbd_ac.currentData(), "1")
+        self.assertEqual(self.items(sw.kbd_ac)[0], (i18n._("Default"), None))
+        self.assertEqual(self.items(sw.kbd_battery)[0], (i18n._("Unchanged"), None))
+        self.assertTrue(on_page(sw, sw.charge_card) and on_page(sw, sw.keys_card))
+        self.assertEqual(self.sent, [])
+
+    def test_the_column_in_effect_is_marked_and_named_with_the_running_mode(self):
+        """The matrix says which column applies right now and the mode it gives."""
+        modes = {m["id"]: i18n.mode_name(m) for m in self.FULL["modes"]}
+        mode_id = self.FULL["mode"]
+        sw = self.window()  # a bound game runs: In game decides
+        self.assertEqual([sw.matrix_heads[c].objectName() for c in (1, 2, 3)], ["dim", "dim", ""])
+        self.assertEqual(sw.matrix_now.text(), i18n._("In effect now: {what}").format(
+            what=f'{i18n._("In game")} (game.exe) · {i18n._("Mode")}: {modes[mode_id]}'))
+        self.assertFalse(sw.matrix_now.isHidden())
+        for ac, column, where in ((True, 1, "Plugged in"), (False, 2, "On battery")):
+            self.w.status.update(game_active=None, ac=ac)
+            self.w.render()
+            self.assertEqual([sw.matrix_heads[c].objectName() == "" for c in (1, 2, 3)],
+                             [c == column for c in (1, 2, 3)])
+            self.assertEqual(sw.matrix_now.text(), i18n._("In effect now: {what}").format(
+                what=f'{i18n._(where)} · {i18n._("Mode")}: {modes[mode_id]}'))
+        del self.w.status["ac"]  # no power source in the status: nothing is claimed
+        sw.render()
+        self.assertTrue(sw.matrix_now.isHidden())
+        self.assertEqual({sw.matrix_heads[c].objectName() for c in (1, 2, 3)}, {"dim"})
+
+    def test_builds_from_an_old_status_and_hides_what_it_cannot_show(self):
+        sw = self.window(self.OLD)
+        self.assertTrue(sw.game_now.isHidden())
+        # no game_mode: the service has no set_source_mode either, so the whole Mode row is hidden
+        self.assertTrue(sw.mode_ac.isHidden() and sw.mode_battery.isHidden() and sw.mode_game.isHidden())
+        for row in ("mode", "gpu", "screen", "kbd"):
+            self.assertTrue(sw.matrix_labels[row].isHidden(), row)
+        self.assertTrue(sw.charge_card.isHidden())
+        self.assertTrue(sw.keys_card.isHidden())
+        self.assertEqual([c.property("match") for c in sw._chips()], ["game.exe"])
+        self.assertEqual(self.sent, [])
+
+    def test_without_any_status_no_hardware_card_shows(self):
+        sw = self.window({})                                  # the service is not reachable yet
+        qa.processEvents()
+        for card in (sw.system_card, sw.kbd_light_card, sw.charge_card, sw.keys_card, sw.devices_card):
+            self.assertTrue(card.isHidden(), card)
+        self.assertTrue(sw.tray_gpu_row.isHidden())
+        sw.set_light_states()                                 # no zones known: nothing to send
+        self.assertEqual(self.sent, [])
+        self.w.status = dict(self.FULL)
+        self.w.render()
+        self.assertFalse(sw.charge_card.isHidden())           # the first status brings them back
+        self.assertFalse(sw.keys_card.isHidden())
+
+    def test_old_status_disables_game_binding_with_modes_and_hides_the_charge_button(self):
+        old = {**self.OLD, "battery": {"capacity": 50, "limit": 80}}
+        sw = self.window(old)
+        self.assertFalse(sw.add_game_button.isEnabled())
+        mode_menu, kbd_menu, _remove = sw._chips()[0].menu().actions()
+        self.assertFalse(mode_menu.menu().isEnabled())
+        self.assertTrue(kbd_menu.menu().isEnabled())
+        self.assertFalse(on_page(sw, sw.charge_card))  # nothing to show: no empty card
+        self.assertTrue(sw.charge_once.isHidden())               # no full_once in battery: no such command
+        self.w.status = dict(self.FULL)
+        self.w.render()
+        self.assertTrue(sw.add_game_button.isEnabled())
+        self.assertTrue(on_page(sw, sw.charge_once))
+        self.assertTrue(sw._chips()[0].menu().actions()[0].menu().isEnabled())
+        self.assertEqual(self.sent, [])
+
+    def test_old_service_with_a_keyboard_and_a_limit_shows_only_what_it_knows(self):
+        old = {**self.OLD, "aura_device": True, "kbd_profiles": self.FULL["kbd_profiles"],
+               "kbd_profile_active": None, "battery": {"capacity": 50, "limit": 80}}
+        sw = self.window(old)
+        self.assertTrue(sw.kbd_ac.isVisible())
+        self.assertTrue(sw.kbd_battery.isHidden() and sw.kbd_game.isHidden())
+        self.assertFalse(on_page(sw, sw.charge_card))  # nothing to show: no empty card
+        self.assertEqual(sw.health.text(), "")
+        self.assertTrue(sw.charge_detail.isHidden() and sw.charge_note.isHidden())
+        self.assertEqual(sw.charge_once.text(), i18n._("Charge to 100% once"))
+
+    def test_window_fits_the_screen_and_scrolls_the_rest(self):
+        class Screen:
+            def __init__(self, height):
+                self.height = height
+
+            def availableGeometry(self):
+                return QRect(0, 0, 2560, self.height)
+
+        sw = self.window()
+        qa.processEvents()
+        from PySide6.QtWidgets import QScrollArea
+        # each page scrolls on its own; nothing else in the window does
+        self.assertEqual(set(sw.findChildren(QScrollArea)), {scroll for scroll, _content in sw.pages.values()})
+        tall = Screen(4000)                                   # plenty of room: the tallest tab shows whole
+        with patch.object(sw, "screen", lambda: tall):
+            sw.fit()
+            self.assertGreaterEqual(sw.width(), A.u(550))
+            before = sw.size()
+            self.w.status["game_profiles"] = [{"match": f"game-number-{i}.exe", "profile": None, "mode": None}
+                                              for i in range(40)]
+            self.w.render()
+            qa.processEvents()
+            sw.fit()
+            self.assertEqual(sw.width(), before.width())      # more chips do not widen the window
+            self.assertGreater(sw.height(), before.height())  # the window grows toward the tallest tab
+            sw.show_page("automation")
+            qa.processEvents()
+            scroll, content = sw.pages["automation"]
+            self.assertEqual(scroll.verticalScrollBar().maximum(), 0)     # and the tab shows without scrolling
+            bottom = sw.games_card.mapTo(scroll.viewport(), sw.games_card.rect().bottomLeft())
+            self.assertLessEqual(bottom.y(), scroll.viewport().height())
+        low = Screen(500)                                     # a short screen
+        with patch.object(sw, "screen", lambda: low):
+            sw.fit()
+            qa.processEvents()
+            self.assertLessEqual(sw.height(), 450)            # never taller than 90 % of the screen
+            for key, (scroll, content) in sw.pages.items():
+                if key not in sw.visible_pages():
+                    continue
+                sw.show_page(key)
+                qa.processEvents()
+                # nothing is cut off at the side: every page's content fits the width of its scroll area
+                self.assertGreaterEqual(scroll.viewport().width(), content.layout().minimumSize().width(), key)
+            scroll, content = sw.pages["automation"]
+            sw.show_page("automation")
+            qa.processEvents()
+            bar = scroll.verticalScrollBar()
+            self.assertGreater(bar.maximum(), 0)              # the lower cards are reachable by scrolling
+            bar.setValue(bar.maximum())
+            qa.processEvents()
+            bottom = sw.games_card.mapTo(scroll.viewport(), sw.games_card.rect().bottomLeft())
+            self.assertLessEqual(bottom.y(), scroll.viewport().height())
+
+    # ---- the grid ----
+
+    def test_mode_cells_send_the_right_commands(self):
+        sw = self.window()
+        self.pick(sw.mode_ac, 2)
+        self.pick(sw.mode_battery, 0)
+        self.pick(sw.mode_game, 1)
+        self.pick(sw.mode_game, None)
+        self.assertEqual(self.sent, [
+            ("set_source_mode", {"hold": ("mode_ac", 2), "source": "ac", "mode": 2}),
+            ("set_source_mode", {"hold": ("mode_battery", 0), "source": "battery", "mode": 0}),
+            ("set_game_defaults", {"hold": ("game_mode", 1), "mode": 1, "profile": None}),
+            ("set_game_defaults", {"hold": ("game_mode", None), "mode": None, "profile": None})])
+
+    def test_keyboard_cells_send_the_right_commands(self):
+        self.w.status.update(game_mode=2, game_profile="7", battery_kbd_profile="1")
+        sw = self.window()
+        self.assertEqual((sw.kbd_battery.currentData(), sw.kbd_game.currentData()), ("1", "7"))
+        self.pick(sw.kbd_ac, "7")
+        self.pick(sw.kbd_battery, None)
+        self.pick(sw.kbd_game, "1")
+        self.assertEqual(self.sent, [
+            ("kbd_profile_apply", {"id": "7", "hold": ("kbd_profile", "7")}),
+            ("set_battery_kbd_profile", {"hold": ("battery_kbd_profile", None), "profile": None}),
+            ("set_game_defaults", {"hold": ("game_profile", "1"), "mode": 2, "profile": "1"})])
+
+    def test_rendering_from_status_sends_nothing_and_follows_it(self):
+        sw = self.window()
+        with patch.object(self.w, "action") as action, patch.object(self.w, "set_gpu") as set_gpu:
+            for change in ({"mode_ac": 0}, {"mode_battery": 1, "game_mode": 2}, {"battery_kbd_profile": "7"},
+                           {"game_profile": "1"}, {"modes": self.FULL["modes"][:2], "mode_ac": 2, "mode_battery": 0}):
+                self.w.status = {**self.w.status, **change}
+                self.w.render()
+        action.assert_not_called()
+        set_gpu.assert_not_called()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(sw.mode_ac.currentData(), 2)
+        self.assertEqual(sw.mode_battery.currentData(), 0)
+        self.assertEqual(sw.kbd_battery.currentData(), "7")
+        self.assertEqual(sw.kbd_game.currentData(), "1")
+        self.assertEqual(sw.mode_ac.count(), 2)
+
+    def test_a_choice_in_flight_is_not_overwritten_by_a_stale_status(self):
+        w = self.w
+        w.action = A.MainWindow.action.__get__(w)
+        jobs = []
+        with patch.object(A, "run_async", lambda fn, cb=None: jobs.append((fn, cb))):
+            sw = self.window()
+            self.pick(sw.mode_ac, 2)
+            w.render()                                          # a status from before the click
+            self.assertEqual(sw.mode_ac.currentData(), 2)
+            with patch.object(A, "call", return_value={}) as call:
+                jobs.pop(0)[1](jobs[0][0]() if False else {})
+            _, fresh = jobs.pop(0)
+            fresh({**self.FULL, "mode_ac": 0})
+        self.assertEqual(sw.mode_ac.currentData(), 0)
+        self.assertNotIn("mode_ac", w.hold)
+
+    # ---- graphics card ----
+
+    def gpu_status(self, mode, **extra):
+        return {**self.FULL, "gpu": {**self.GPU, "mode": mode, **extra}, "gpu_target": mode}
+
+    def test_graphics_cells_show_the_mode_as_two_choices(self):
+        for mode, pair in (("standard", ("standard", "standard")), ("optimized", ("standard", "eco")),
+                           ("eco", ("eco", "eco"))):
+            with self.subTest(mode=mode):
+                sw = self.window(self.gpu_status(mode))
+                self.w.render()
+                self.assertEqual((sw.gpu_ac.currentData(), sw.gpu_battery.currentData()), pair)
+                self.assertEqual(self.items(sw.gpu_ac), [(i18n._("Standard"), "standard"), (i18n._("Eco"), "eco")])
+                self.assertTrue(sw.gpu_ac.isEnabled() and sw.gpu_battery.isEnabled())
+        self.assertEqual(self.sent, [])
+
+    def test_graphics_choices_map_back_onto_the_modes_and_pair_up(self):
+        sw = self.window()
+        cases = (("standard", "ac", "eco", "eco", ("eco", "eco")),            # Eco plugged in drags battery along
+                 ("standard", "battery", "eco", "optimized", ("standard", "eco")),
+                 ("optimized", "ac", "eco", "eco", ("eco", "eco")),
+                 ("optimized", "battery", "standard", "standard", ("standard", "standard")),
+                 ("eco", "battery", "standard", "standard", ("standard", "standard")),  # drags plugged in along
+                 ("eco", "ac", "standard", "optimized", ("standard", "eco")))
+        for start, source, value, expected, pair in cases:
+            with self.subTest(start=start, source=source, value=value):
+                self.w.status = self.gpu_status(start)
+                self.w.hold.clear()
+                self.w.render()
+                self.sent.clear()
+                self.pick(sw.gpu_ac if source == "ac" else sw.gpu_battery, value)
+                self.assertEqual(self.sent, [("set_gpu", {"hold": ("gpu", expected), "target": expected})])
+                self.assertEqual((sw.gpu_ac.currentData(), sw.gpu_battery.currentData()), pair)
+                self.w.hold.clear()
+
+    def test_without_optimized_the_two_graphics_cells_move_together(self):
+        sw = self.window(self.gpu_status("standard", has_optimized=False))
+        self.pick(sw.gpu_battery, "eco")
+        self.assertEqual(self.sent[-1], ("set_gpu", {"hold": ("gpu", "eco"), "target": "eco"}))
+        self.assertEqual((sw.gpu_ac.currentData(), sw.gpu_battery.currentData()), ("eco", "eco"))
+        self.w.hold.clear()
+        self.w.status = self.gpu_status("eco", has_optimized=False)
+        self.w.render()
+        self.pick(sw.gpu_ac, "standard")
+        self.assertEqual(self.sent[-1], ("set_gpu", {"hold": ("gpu", "standard"), "target": "standard"}))
+        self.assertEqual((sw.gpu_ac.currentData(), sw.gpu_battery.currentData()), ("standard", "standard"))
+
+    def test_graphics_choice_goes_through_the_main_window_method_with_its_confirmations(self):
+        sw = self.window()
+        with patch.object(self.w, "set_gpu") as set_gpu:
+            self.pick(sw.gpu_battery, "eco")
+        set_gpu.assert_called_once_with("optimized")
+
+    def test_ultimate_disables_both_graphics_cells(self):
+        sw = self.window(self.gpu_status("ultimate"))
+        for combo in (sw.gpu_ac, sw.gpu_battery):
+            self.assertFalse(combo.isEnabled())
+            self.assertEqual(self.items(combo), [(i18n._("Ultimate"), "ultimate")])
+        self.assertEqual(self.sent, [])
+        self.w.status = self.gpu_status("standard")
+        self.w.render()
+        self.assertTrue(sw.gpu_ac.isEnabled())
+
+    def test_graphics_row_needs_a_gpu_with_an_eco_mode(self):
+        sw = self.window({**self.FULL, "gpu": None})
+        self.assertTrue(sw.matrix_labels["gpu"].isHidden())
+        self.w.status = self.gpu_status("standard", has_eco=False)
+        self.w.render()
+        self.assertTrue(sw.matrix_labels["gpu"].isHidden())
+
+    # ---- refresh rate ----
+
+    def screen(self, **stored):
+        self.w.settings = FakeSettings(**stored)
+        self.w.screen_rates = [60, 165]
+        self.w.screen_current = 165
+
+    def test_refresh_rate_migrates_once_from_the_old_keys(self):
+        # only the old automatic setting is a choice; screen_rate was just the last rate read from the display
+        for old, expected in (({"screen_auto": True}, (165, 60)), ({"screen_rate": 120}, (None, None)),
+                              ({"screen_auto": False, "screen_rate": 60}, (None, None)), ({}, (None, None))):
+            with self.subTest(old=old):
+                self.screen(**old)
+                self.assertEqual(self.w.stored_screen_rates(), expected)
+                if expected[0] is not None:
+                    self.assertEqual((self.w.settings.values["screen_rate_ac"],
+                                      self.w.settings.values["screen_rate_battery"]), expected)
+                else:
+                    self.assertNotIn("screen_rate_ac", self.w.settings.values)
+        self.screen(screen_auto=True, screen_rate_ac=120, screen_rate_battery=60)   # new keys win
+        self.assertEqual(self.w.stored_screen_rates(), (120, 60))
+
+    def test_an_old_screen_rate_alone_never_causes_an_apply(self):
+        self.screen(screen_rate=120)
+        self.w.last_ac = None
+        self.w.status = {**self.FULL, "ac": True}
+        self.w.render()                                        # first status, also the start
+        self.w._auto_screen(True)
+        self.w.status = {**self.FULL, "ac": False}
+        self.w.render()                                        # the charger changed
+        self.w.status = {**self.FULL, "ac": True}
+        self.w.render()
+        self.assertEqual([x for x in self.sent if x[0] == "apply_rate"], [])
+        self.assertNotIn("screen_rate_ac", self.w.settings.values)
+        self.assertNotIn("screen_rate_battery", self.w.settings.values)
+        self.w.set_screen_rate("ac", 60)                       # a choice in Settings applies as before
+        self.assertEqual(self.sent[-1], ("apply_rate", 60))
+
+    def test_the_window_is_drawn_once_per_status(self):
+        sw = self.window()
+        for rates in ([], [60, 165]):
+            self.w.screen_rates = rates
+            with patch.object(sw, "render", wraps=sw.render) as render:
+                self.w.render()
+            self.assertEqual(render.call_count, 1, rates)
+
+    def test_refresh_rate_cells_store_one_source_each(self):
+        self.screen(screen_rate_ac=165, screen_rate_battery=60)
+        sw = self.window()
+        self.assertEqual(self.items(sw.screen_ac), [("60 Hz", 60), ("165 Hz", 165)])
+        self.assertEqual((sw.screen_ac.currentData(), sw.screen_battery.currentData()), (165, 60))
+        self.assertTrue(sw.cells[("screen", 3)][0].isHidden())
+        self.pick(sw.screen_battery, 165)
+        self.assertEqual(self.w.settings.values["screen_rate_battery"], 165)
+        self.assertEqual(self.w.settings.values["screen_rate_ac"], 165)
+        self.assertEqual(self.sent, [])                      # on AC: the battery rate is not applied now
+        self.pick(sw.screen_ac, 60)
+        self.assertEqual(self.w.settings.values["screen_rate_ac"], 60)
+        self.assertEqual(self.sent, [("apply_rate", 60)])    # the source in use is applied at once
+
+    def test_refresh_rate_row_needs_the_display_rates(self):
+        sw = self.window()
+        self.assertTrue(sw.matrix_labels["screen"].isHidden())
+        self.screen()
+        self.w.render()
+        self.assertFalse(sw.matrix_labels["screen"].isHidden())
+        self.assertEqual(sw.screen_ac.currentData(), 165)     # nothing stored yet: the rate in use
+
+    def test_main_window_applies_the_matching_rate_when_the_source_changes(self):
+        self.screen(screen_rate_ac=165, screen_rate_battery=60)
+        self.w.last_ac = None
+        self.w.status = {**self.FULL, "ac": True}
+        self.w.render()                                        # first status, also the start
+        self.w.status = {**self.FULL, "ac": False}
+        self.w.render()
+        self.w.status = {**self.FULL, "ac": False}
+        self.w.render()                                        # same source: nothing new
+        self.w.status = {**self.FULL, "ac": True}
+        self.w.render()
+        self.assertEqual([x for x in self.sent if x[0] == "apply_rate"],
+                         [("apply_rate", 165), ("apply_rate", 60), ("apply_rate", 165)])
+
+    def test_main_page_refresh_control_sits_on_the_same_two_keys(self):
+        self.screen()
+        self.w._screen_read({"name": "eDP-1", "current": 165, "rates": {60: 1, 165: 2}})
+        checked = lambda: [b.property("key") for b in self.w.screen_group.buttons() if b.isChecked()]  # noqa: E731
+        self.assertEqual(checked(), [165])                    # nothing stored: the rate in use
+        self.w.set_screen("auto")
+        self.assertEqual((self.w.settings.values["screen_rate_ac"], self.w.settings.values["screen_rate_battery"]),
+                         (165, 60))
+        self.assertEqual(checked(), ["auto"])
+        self.w.set_screen(60)
+        self.assertEqual((self.w.settings.values["screen_rate_ac"], self.w.settings.values["screen_rate_battery"]),
+                         (60, 60))
+        self.assertNotIn("auto", checked())
+        self.w.settings.setValue("screen_rate_ac", 165)       # chosen in the Settings window: differs, so Auto
+        self.w._render_screen()
+        self.assertEqual(checked(), ["auto"])
+
+    def test_overdrive_follows_the_source_only_for_different_rates(self):
+        self.screen(screen_rate_ac=165, screen_rate_battery=60)
+        self.w.status = {**self.FULL, "attrs": {"panel_overdrive": {"current": 1}}}
+        self.w._auto_screen(False)
+        self.assertIn(("set_overdrive", {"value": 0}), self.sent)
+        self.sent.clear()
+        self.screen(screen_rate_ac=60, screen_rate_battery=60)
+        self.w._auto_screen(False)
+        self.assertEqual(self.sent, [("apply_rate", 60)])
+
+    # ---- games ----
+
+    def test_one_chip_per_game_and_the_running_one_is_marked(self):
+        sw = self.window()
+        chips = sw._chips()
+        self.assertEqual([c.property("match") for c in chips], ["game.exe", "desk&co.exe"])
+        self.assertEqual([c.isChecked() for c in chips], [True, False])
+        self.assertEqual(chips[1].text(), "desk&&co.exe")      # an & is shown, not read as a shortcut
+        self.assertTrue(all(c.objectName() == "btn" for c in chips))
+        self.assertEqual(sw.add_game_button.text(), i18n._("Add game..."))
+        self.assertIs(sw.chip_flow.itemAt(sw.chip_flow.count() - 1).widget(), sw.add_game_button)
+        chips[1].click()                                       # opens the menu, never toggles the mark
+        self.assertEqual([c.isChecked() for c in sw._chips()], [True, False])
+        self.w.status["game_active"] = {"match": "desk&co.exe", "profile": None, "mode": None}
+        self.w.render()
+        self.assertEqual([c.isChecked() for c in sw._chips()], [False, True])
+        self.assertEqual(sw.game_now.text(), i18n._("now: {game}").format(game="desk&co.exe"))
+        self.w.status["game_active"] = None
+        self.w.render()
+        self.assertEqual([c.isChecked() for c in sw._chips()], [False, False])
+        self.assertEqual(self.sent, [])
+
+    def test_chip_menu_has_both_submenus_and_remove(self):
+        sw = self.window()
+        menu = sw._chips()[0].menu()
+        mode_menu, kbd_menu, remove = menu.actions()
+        self.assertEqual((mode_menu.text(), kbd_menu.text(), remove.text()),
+                         (i18n._("Mode while playing"), i18n._("Keyboard lighting"), i18n._("Remove")))
+        self.assertEqual([(a.text(), a.isChecked()) for a in mode_menu.menu().actions()],
+                         [(i18n._("Default"), False)] + [(i18n.mode_name(m), m["id"] == 1) for m in self.FULL["modes"]])
+        self.assertEqual([(a.text(), a.isChecked()) for a in kbd_menu.menu().actions()],
+                         [(i18n._("Default"), False), ("Desk", False), ("Gaming", True)])
+
+    def test_chip_menu_actions_send_bind_with_both_fields_and_unbind(self):
+        sw = self.window()
+        menu = sw._chips()[0].menu()                          # game.exe: profile 7, mode 1
+        mode_menu, kbd_menu, remove = menu.actions()
+        mode_menu.menu().actions()[1].trigger()               # Silent (id 2)
+        kbd_menu.menu().actions()[0].trigger()                # Default
+        mode_menu.menu().actions()[0].trigger()               # Default
+        remove.trigger()
+        self.assertEqual(self.sent, [
+            ("game_bind", {"match": "game.exe", "profile": "7", "mode": 2}),
+            ("game_bind", {"match": "game.exe", "profile": None, "mode": 1}),
+            ("game_bind", {"match": "game.exe", "profile": "7", "mode": None}),
+            ("game_unbind", {"match": "game.exe"})])
+
+    def test_adding_a_game_with_another_spelling_keeps_the_existing_binding(self):
+        sw = self.window()
+        self.assertEqual(self.w.status["game_profiles"][0], {"match": "game.exe", "profile": "7", "mode": 1})
+        for path in ("/opt/Game.EXE", r"C:\Games\GAME.exe"):
+            with self.subTest(path=path), patch.object(S.QFileDialog, "getOpenFileName", return_value=(path, "")):
+                sw.add_executable_action.trigger()
+            self.assertEqual(self.sent[-1], ("game_bind", {"match": "game.exe", "profile": "7", "mode": 1}))
+
+    # ---- game rules: any game, Steam game, program path ----
+
+    def test_game_rule_actions_in_the_add_menu(self):
+        sw = self.window()
+        actions = sw.add_game_menu.actions()
+        self.assertEqual([a.text() for a in actions],
+                         [i18n._("Pick running game..."), i18n._("Any game"), i18n._("Steam game..."),
+                          i18n._("Program path..."), i18n._("Add executable...")])
+        self.assertEqual(sw.add_any_action.toolTip(), i18n._("Any game started by Steam, Heroic or Lutris"))
+        self.assertTrue(sw.add_any_action.isEnabled())
+
+    def test_add_any_sends_the_reserved_match_and_is_off_once_listed(self):
+        sw = self.window()
+        sw.add_any_action.trigger()
+        self.assertEqual(self.sent, [("game_bind", {"match": "@any", "profile": None, "mode": None})])
+        self.w.status["game_profiles"] = [{"match": "@any", "profile": None, "mode": 2}]
+        self.w.render()
+        self.assertFalse(sw.add_any_action.isEnabled())
+        chip = sw._chips()[0]
+        self.assertEqual(chip.property("match"), "@any")
+        self.assertEqual(chip.text(), i18n._("Any game"))
+        self.assertEqual(chip.toolTip(), i18n._("Any game started by Steam, Heroic or Lutris"))
+        self.w.status["game_active"] = {"match": "@any", "profile": None, "mode": 2}
+        self.w.render()
+        self.assertEqual(sw.game_now.text(), i18n._("now: {game}").format(game=i18n._("Any game")))
+        self.w.status["game_profiles"] = []
+        self.w.render()
+        self.assertTrue(sw.add_any_action.isEnabled())
+
+    def test_add_steam_lists_installed_games_and_sends_the_app_id(self):
+        sw = self.window()
+        found = [("Counter-Strike 2", "730"), ("Dota 2", "570")]
+        with patch.object(S.steam, "installed", return_value=[(a, n) for n, a in found]), \
+                patch.object(S, "run_async", lambda fn, cb: cb(fn())), \
+                patch.object(S.QInputDialog, "getItem", return_value=("Dota 2 (570)", True)) as choose:
+            sw.add_steam_action.trigger()
+        choose.assert_called_once_with(sw, i18n._("Steam game..."), i18n._("Games"),
+                                       ["Counter-Strike 2 (730)", "Dota 2 (570)"], 0, False)
+        self.assertEqual(self.sent, [("game_bind", {"match": "@steam:570", "profile": None, "mode": None})])
+        self.assertTrue(sw.add_steam_action.isEnabled())
+        self.w.status["game_profiles"] = [{"match": "@steam:570", "profile": None, "mode": None}]
+        self.w.render()
+        self.assertEqual(sw._chips()[0].text(), "Steam: Dota 2")
+
+    def test_add_steam_with_no_games_shows_a_message_and_cancel_sends_nothing(self):
+        sw = self.window()
+        with patch.object(S.steam, "installed", return_value=[]), \
+                patch.object(S, "run_async", lambda fn, cb: cb(fn())), \
+                patch.object(S.QMessageBox, "information") as info, \
+                patch.object(S.QInputDialog, "getItem") as choose:
+            sw.add_steam()
+        self.assertEqual(info.call_args.args[2], i18n._("No Steam games found."))
+        choose.assert_not_called()
+        with patch.object(S.steam, "installed", return_value=[("730", "CS2")]), \
+                patch.object(S, "run_async", lambda fn, cb: cb(fn())), \
+                patch.object(S.QInputDialog, "getItem", return_value=("", False)):
+            sw.add_steam()
+        self.assertEqual(self.sent, [])
+
+    def test_steam_chip_without_a_known_name_and_names_load_later(self):
+        callbacks = []
+        status = dict(self.FULL, game_profiles=[{"match": "@steam:730", "profile": None, "mode": None}],
+                      game_active=None)
+        with patch.object(S, "run_async", lambda fn, cb: callbacks.append((fn, cb))):
+            sw = self.window(status)
+            self.assertEqual(sw._chips()[0].text(), i18n._("Steam game {id}").format(id="730"))
+            self.w.render()
+        self.assertEqual(len(callbacks), 1)                  # the library is read once
+        self.assertIs(callbacks[0][0], S.steam.names)
+        callbacks[0][1]({"730": "Counter-Strike 2"})
+        self.assertEqual(sw._chips()[0].text(), "Steam: Counter-Strike 2")
+        self.assertEqual(sw._chips()[0].property("match"), "@steam:730")
+
+    def test_add_path_sends_the_real_path_of_a_program(self):
+        sw = self.window()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        program = os.path.join(tmp.name, "Game")
+        with open(program, "wb") as f:
+            f.write(b"\x7fELF\x02\x01")
+        link = os.path.join(tmp.name, "link")
+        os.symlink(program, link)
+        with patch.object(S.QFileDialog, "getOpenFileName", return_value=(link, "")):
+            sw.add_path_action.trigger()
+        real = os.path.realpath(program)
+        self.assertEqual(self.sent, [("game_bind", {"match": "@path:" + real, "profile": None, "mode": None})])
+        self.w.status["game_profiles"] = [{"match": "@path:" + real, "profile": None, "mode": None}]
+        self.w.render()
+        self.assertEqual((sw._chips()[0].text(), sw._chips()[0].toolTip()), ("Game", real))
+
+    def test_add_path_refuses_a_script_and_binds_a_windows_exe_by_name(self):
+        sw = self.window()
+        self.w.status["game_profiles"] = []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        script = os.path.join(tmp.name, "start.sh")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\nexec game\n")
+        with patch.object(S.QFileDialog, "getOpenFileName", return_value=(script, "")), \
+                patch.object(S.QMessageBox, "warning") as warning:
+            sw.add_path()
+        self.assertEqual(warning.call_args.args[2], i18n._("Pick a program file, not a script."))
+        self.assertEqual(self.sent, [])
+        with patch.object(S.QFileDialog, "getOpenFileName", return_value=(os.path.join(tmp.name, "X.EXE"), "")):
+            sw.add_path()
+        self.assertEqual(self.sent, [("game_bind", {"match": "x.exe", "profile": None, "mode": None})])
+        with patch.object(S.QFileDialog, "getOpenFileName", return_value=("", "")):
+            sw.add_path()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_add_path_sends_an_appimage_to_pick_running_game(self):
+        sw = self.window()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for name, data in (("Game", b"\x7fELF\x02\x01\x01\x00AI\x02"), ("Other.AppImage", b"\x7fELF\x02\x01")):
+            program = os.path.join(tmp.name, name)
+            with open(program, "wb") as f:
+                f.write(data)
+            with self.subTest(name=name), patch.object(S.QFileDialog, "getOpenFileName", return_value=(program, "")), \
+                    patch.object(S.QMessageBox, "information") as info:
+                sw.add_path()
+            self.assertEqual(info.call_args.args[2], i18n._("Start the AppImage, then pick it with {action}")
+                             .format(action=i18n._("Pick running game...")))
+        self.assertEqual(self.sent, [])
+
+    def test_rule_actions_are_off_with_a_service_from_before_the_rules(self):
+        status = {key: value for key, value in self.FULL.items() if key != "game_rules"}
+        sw = self.window(status)
+        self.assertTrue(sw.add_game_button.isEnabled())
+        self.assertTrue(sw.add_executable_action.isEnabled())
+        self.assertTrue(sw.pick_running_action.isEnabled())
+        for action in (sw.add_any_action, sw.add_steam_action, sw.add_path_action):
+            self.assertFalse(action.isEnabled())
+        self.w.status["game_rules"] = True
+        self.w.render()
+        for action in (sw.add_any_action, sw.add_steam_action, sw.add_path_action):
+            self.assertTrue(action.isEnabled())
+
+    # ---- charge ----
+
+    def test_charge_card_texts(self):
+        sw = self.window()
+        self.assertEqual(sw.health.text(), i18n._("Health {n}%").format(n=79))
+        self.assertEqual(sw.charge_detail.text(), i18n._("{full} of {design} Wh").format(full="52.3", design="66.0")
+                         + " · " + i18n._("{n} cycles").format(n=212))
+        self.assertEqual(sw.charge_once.text(), i18n._("Charge to 100% once"))
+        self.assertTrue(sw.charge_note.isHidden())
+        battery = {**self.FULL["battery"], "health": None, "cycles": None}
+        self.w.status = {**self.FULL, "battery": battery}
+        self.w.render()
+        self.assertEqual(sw.health.text(), "")
+        self.assertEqual(sw.charge_detail.text(), i18n._("{full} of {design} Wh").format(full="52.3", design="66.0"))
+        self.w.status = {**self.FULL, "battery": {**battery, "energy_full_wh": None}}
+        self.w.render()
+        self.assertTrue(sw.charge_detail.isHidden())
+        self.w.status = {**self.FULL, "battery": {**battery, "cycles": 3, "energy_design_wh": None}}
+        self.w.render()
+        self.assertEqual(sw.charge_detail.text(), i18n._("{n} cycles").format(n=3))
+
+    def test_charge_button_toggles_between_the_two_commands(self):
+        sw = self.window()
+        sw.charge_once.click()
+        self.assertEqual(self.sent[-1], ("charge_full_once", {"hold": ("full_once", True), "on": True}))
+        self.w.hold.clear()
+        self.w.status = {**self.FULL, "battery": {**self.FULL["battery"], "full_once": True}}
+        self.w.render()
+        self.assertEqual(sw.charge_once.text(), i18n._("Cancel"))
+        self.assertFalse(sw.charge_note.isHidden())
+        self.assertEqual(sw.charge_note.text(), i18n._("Charging to 100% once"))
+        sw.charge_once.click()
+        self.assertEqual(self.sent[-1], ("charge_full_once", {"hold": ("full_once", False), "on": False}))
+        self.assertEqual(len(self.sent), 2)
+
+    def test_charge_button_is_off_on_battery_unless_it_is_already_running(self):
+        sw = self.window()
+        self.assertTrue(sw.charge_once.isEnabled())              # plugged in
+        self.w.status = {**self.FULL, "ac": False}
+        self.w.render()
+        self.assertFalse(sw.charge_once.isEnabled())
+        self.assertEqual(sw.charge_once.text(), i18n._("Charge to 100% once"))
+        self.w.status = {**self.FULL, "ac": False, "battery": {**self.FULL["battery"], "full_once": True}}
+        self.w.render()
+        self.assertTrue(sw.charge_once.isEnabled())              # Cancel stays available
+        self.assertEqual(sw.charge_once.text(), i18n._("Cancel"))
+        self.w.status = {**self.FULL, "ac": True}
+        self.w.render()
+        self.assertTrue(sw.charge_once.isEnabled())
+
+    def test_charge_card_is_hidden_without_a_charge_limit(self):
+        sw = self.window()
+        self.w.status = {**self.FULL, "battery": {"capacity": 70}}
+        self.w.render()
+        self.assertTrue(sw.charge_card.isHidden())
+        self.w.status = {**self.FULL, "battery": {}}
+        self.w.render()
+        self.assertTrue(sw.charge_card.isHidden())
+
+    def test_main_window_battery_line(self):
+        battery = {"capacity": 70, "status": "Discharging", "power_w": 9.5}
+        for extra, expected in (({}, "70% · " + i18n._("discharging") + " · 9.5 W"),
+                                ({"minutes_left": 125}, "70% · " + i18n._("discharging") + " · 9.5 W · "
+                                 + i18n._("{h} h {m} min left").format(h=2, m=5)),
+                                ({"minutes_left": 40}, "70% · " + i18n._("discharging") + " · 9.5 W · "
+                                 + i18n._("{m} min left").format(m=40)),
+                                ({"minutes_left": None, "full_once": True},
+                                 "70% · " + i18n._("Charging to 100% once") + " · 9.5 W")):
+            with self.subTest(extra=extra):
+                self.w.status = {**self.FULL, "battery": {**battery, **extra}}
+                self.w.render()
+                self.assertEqual(self.w.bat_info.text(), expected)
+
+    # ---- general ----
+
+    def test_start_at_login_moved_here_and_behaves_as_before(self):
+        path = os.path.join(tempfile.mkdtemp(prefix="boreas-autostart-"), "autostart", "boreas.desktop")
+        with patch.object(S, "AUTOSTART", path):
+            sw = self.window()
+            self.assertFalse(hasattr(self.w, "autostart"))
+            self.assertFalse(sw.autostart.isChecked())
+            sw.autostart.click()
+            self.assertTrue(sw.autostart.isChecked())
+            with open(path) as f:
+                self.assertEqual(f.read(), S.AUTOSTART_ENTRY)
+            sw.autostart.click()
+            self.assertFalse(os.path.exists(path))
+            sw.autostart.click()
+            self.w.render()
+            self.assertTrue(sw.autostart.isChecked())            # drawing again keeps what the file says
+
+    def test_language_combo_saves_the_setting_and_asks_for_a_restart(self):
+        sw = self.window()
+        self.assertEqual(sw.language.currentData(), "tr")
+        self.assertEqual([sw.language.itemData(i) for i in range(sw.language.count())], list(i18n.LANGUAGES))
+        self.assertTrue(sw.language_hint.isHidden())
+        with patch.object(A, "restart_app") as restart:
+            self.pick(sw.language, "de")
+        restart.assert_not_called()
+        self.assertEqual(self.w.settings.values["language"], "de")
+        self.assertFalse(sw.language_hint.isHidden())
+        self.assertEqual(sw.language_hint.text(), i18n._("Applies after a restart"))
+        self.pick(sw.language, "tr")
+        self.assertTrue(sw.language_hint.isHidden())
+
+    def test_language_combo_is_disabled_when_the_environment_sets_the_language(self):
+        with patch.dict(os.environ, {"BOREAS_LANG": "de"}):
+            sw = S.SettingsWindow(self.w)
+        self.assertFalse(sw.language.isEnabled())
+        sw.close()
+        self.assertTrue(S.SettingsWindow(self.w).language.isEnabled())
+
+    def test_language_combo_shows_the_saved_choice(self):
+        self.w.settings.setValue("language", "fr")
+        self.assertEqual(S.SettingsWindow(self.w).language.currentData(), "fr")
+
+    def test_theme_button_opens_the_theme_picker(self):
+        sw = self.window()
+        self.assertEqual(sw.theme_button.text(), i18n._("Theme"))
+        self.assertIsNone(self.w.theme_picker)
+        sw.theme_button.click()
+        self.assertTrue(self.w.theme_picker.isVisible())
+        self.w.theme_picker.close()
+
+    # ---- the main window ----
+
+    def test_settings_button_and_tray_entry_open_the_window(self):
+        self.assertIsNone(self.w.settings_window)
+        self.assertEqual(self.w.settings_button.text(), i18n._("Settings"))
+        self.assertFalse(hasattr(self.w, "autostart"))
+        self.w.settings_button.click()
+        sw = self.w.settings_window
+        self.assertTrue(sw.isVisible())
+        sw.close()
+        self.w._menu_sig = None
+        self.w._build_tray_menu()
+        texts = [a.text() for a in self.w.tray_menu.actions()]
+        self.assertEqual(texts[-2:], [i18n._("Settings"), i18n._("Quit")])
+        next(a for a in self.w.tray_menu.actions() if a.text() == i18n._("Settings")).trigger()
+        self.assertIs(self.w.settings_window, sw)
+        self.assertTrue(sw.isVisible())
+
+    def test_window_is_drawn_again_on_every_status_while_visible_only(self):
+        sw = self.window()
+        self.w.status = {**self.FULL, "mode_ac": 2}
+        self.w.render()
+        self.assertEqual(sw.mode_ac.currentData(), 2)
+        sw.close()
+        self.w.status = {**self.FULL, "mode_ac": 0}
+        self.w.render()
+        self.assertEqual(sw.mode_ac.currentData(), 2)          # hidden: left alone until shown again
+        self.w.open_settings()
+        self.assertEqual(sw.mode_ac.currentData(), 0)
+
+
+class TestSteamLibrary(unittest.TestCase):
+    """The installed Steam games the window offers, read from a temp Steam tree."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = self.tmp.name
+        patcher = patch.dict(os.environ, {"HOME": self.home})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def manifest(self, lib, appid, name):
+        path = os.path.join(lib, "steamapps")
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, f"appmanifest_{appid}.acf"), "w") as f:
+            f.write(f'"AppState"\n{{\n\t"appid"\t\t"{appid}"\n\t"name"\t\t"{name}"\n}}\n')
+
+    def test_two_libraries_runtimes_filtered_and_duplicates_dropped(self):
+        from boreas.gui import steam
+        root = os.path.join(self.home, ".local/share/Steam")
+        other = os.path.join(self.tmp.name, "games2")
+        self.manifest(root, 730, "Counter-Strike 2")
+        self.manifest(root, 1161040, "Proton BattlEye Runtime")
+        self.manifest(root, 1628350, "Steam Linux Runtime 3.0 (sniper)")
+        self.manifest(root, 228980, "Steamworks Common Redistributables")
+        self.manifest(other, 570, "dota 2")
+        self.manifest(other, 730, "Counter-Strike 2")
+        with open(os.path.join(root, "steamapps", "libraryfolders.vdf"), "w") as f:
+            f.write(f'"libraryfolders"\n{{\n\t"0"\n\t{{\n\t\t"path"\t\t"{root}"\n\t}}\n'
+                    f'\t"1"\n\t{{\n\t\t"path"\t\t"{other}"\n\t}}\n}}\n')
+        self.assertEqual(steam.installed(), [("730", "Counter-Strike 2"), ("570", "dota 2")])
+        self.assertEqual(steam.names(), {"730": "Counter-Strike 2", "570": "dota 2"})
+
+    def test_missing_root_or_broken_files_give_nothing(self):
+        from boreas.gui import steam
+        self.assertEqual(steam.installed(), [])
+        root = os.path.join(self.home, ".steam/steam")
+        os.makedirs(os.path.join(root, "steamapps", "appmanifest_1.acf"))   # a directory, not a file
+        self.manifest(root, 99, "")
+        self.assertEqual(steam.installed(), [])
+
+
+class TestInterfacePrefs(CardwireIsolation):
+    """The Settings window's interface rows: Fahrenheit, on top, notifications, start in the tray, tray icons."""
+
+    def setUp(self):
+        super().setUp()
+        from boreas import prefs
+        from boreas.gui import ontop, tray
+        self.prefs, self.ontop, self.trayM = prefs, ontop, tray
+        self.addCleanup(prefs.set_temp_unit, "c")
+        for target, name, value in ((A, "run_async", lambda *a, **k: None),):
+            patcher = patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with patch.object(A, "QSettings", lambda *args: FakeSettings()), \
+                patch.object(A.QTimer, "singleShot", lambda *args: None):
+            self.w = A.MainWindow()
+        self.w.timer.stop()
+        self.w.update_timer.stop()
+        self.w.busy = False
+        self.w.status = dict(TestSettingsWindow.FULL)
+        self.w.action = lambda cmd, after=None, **kw: None
+        self.w._apply_rate = lambda hz: None
+        self.w.render()
+
+    def _tmp(self, prefix):
+        path = tempfile.mkdtemp(prefix=prefix)
+        self.addCleanup(shutil.rmtree, path, True)
+        return path
+
+    def tearDown(self):
+        if self.w.settings_window is not None:
+            self.w.settings_window.close()
+        self.w.temp_tray.hide()
+        self.w.quitting = True
+        self.w.tray.hide()
+        self.w.close()
+
+    def window(self):
+        self.w.open_settings()
+        return self.w.settings_window
+
+    # ---- Fahrenheit ----
+
+    def test_header_and_gpu_card_in_fahrenheit(self):
+        w = self.w
+        gpu = {**TestSettingsWindow.GPU, "dgpu_runtime": "active"}
+        w.status = {**TestSettingsWindow.FULL, "gpu": gpu, "temps": {"cpu": 70, "gpu": 49},
+                    "fans": {"cpu": 2000, "gpu": 2100}}
+        w.page = "fan"
+        w.render()
+        self.assertEqual(w.live_info.text(), "CPU 70° · 2000 / 2100 rpm")   # Celsius: as before
+        self.assertEqual(w.gpu_info.text(), "GPU 49° · 2100 rpm")
+        w.set_temp_unit("f")
+        self.assertEqual(w.settings.values["temp_unit"], "f")
+        self.assertEqual(w.live_info.text(), "CPU 158°F · 2000 / 2100 rpm")
+        self.assertEqual(w.gpu_info.text(), "GPU 120°F · 2100 rpm")
+        self.assertEqual(w.perf_info.text(), "CPU 158°F · 2000 rpm")
+        w.set_temp_unit("c")
+        self.assertEqual(w.live_info.text(), "CPU 70° · 2000 / 2100 rpm")
+
+    def test_service_notice_follows_the_unit(self):
+        w = self.w
+        w.status = {**TestSettingsWindow.FULL,
+                    "notice": "CPU at 91 °C: this mode's 90 °C limit is not being held"}
+        w.render()
+        self.assertIn("91 °C", w.notice.text())
+        w.set_temp_unit("f")
+        self.assertIn("196 °F", w.notice.text())
+        self.assertIn("194 °F", w.notice.text())
+        self.assertNotIn("°C", w.notice.text())
+
+    def test_settings_switch_changes_the_unit_without_a_restart(self):
+        w = self.w
+        w.status = {**TestSettingsWindow.FULL, "temps": {"cpu": 55}, "fans": {"cpu": 2000}}
+        w.page = "fan"
+        w.render()
+        sw = self.window()
+        self.assertFalse(sw.fahrenheit.isChecked())
+        self.assertEqual(sw.fahrenheit.parentWidget().findChild(A.QLabel).text(),
+                         i18n._("Show temperatures in Fahrenheit"))
+        sw.fahrenheit.click()
+        self.assertEqual(w.settings.values["temp_unit"], "f")
+        self.assertEqual(self.prefs.TEMP_UNIT, "f")
+        self.assertEqual(w.live_info.text(), "CPU 131°F · 2000 rpm")
+        sw.fahrenheit.click()
+        self.assertEqual(w.settings.values["temp_unit"], "c")
+        self.assertEqual(w.live_info.text(), "CPU 55° · 2000 rpm")
+
+    def test_temperature_slider_shows_the_unit_and_keeps_celsius(self):
+        from boreas.gui.widgets import ValueSlider
+        s = ValueSlider("x", 75, 96, 95, "°C", temperature=True)
+        self.assertEqual(s.value.text(), "95°C")
+        width = s.value.width()
+        self.prefs.set_temp_unit("f")
+        s.refresh()
+        self.assertEqual(s.value.text(), "203°F")
+        self.assertEqual(s.slider.value(), 95)
+        self.assertEqual(s.value.width(), width)        # sized for both units: never resized under a drag
+        self.assertGreaterEqual(width, s.value.fontMetrics().horizontalAdvance("205°F"))
+        plain = ValueSlider("w", 10, 25, 20, "W")
+        self.assertEqual(plain.value.text(), "20W")      # other sliders are not touched
+
+    def test_curve_editor_draws_in_fahrenheit_and_keeps_the_curve(self):
+        from boreas.gui.fans import CurveEditor
+        ed = CurveEditor("CPU", "cpu")
+        ed.resize(500, 260)
+        before = list(ed.curve)
+        self.prefs.set_temp_unit("f")
+        ed.drag = 7
+        self.assertFalse(ed.grab().isNull())
+        self.assertEqual(ed.curve, before)
+
+    def test_fans_page_sends_celsius_in_fahrenheit(self):
+        w = self.w
+        w.status = {"mode": 0, "fan_curves": [], "ac": True, "battery": {},
+                    "attrs": {"ppt_pl1_spl": SPL,
+                              "nv_temp_target": {"current": 87, "min": 75, "max": 87, "default": 87}},
+                    "modes": [{"id": 0, "name": "Dengeli", "base": 0, "builtin": True}],
+                    "cpu_temp": {"min": 75, "max": 96, "applied": 96, "cpu": "Dragon Range"}}
+        with patch("boreas.gui.fans.run_async"):
+            f = A.FansWindow(w)
+        f._show_entry({"mode": {"fans_apply": False, "power_apply": False, "ppt": {}, "nv": {}, "cpu_temp": 85}})
+        w.fans_window = f
+        self.assertEqual(f.cpu_temp.value.text(), "85°C")
+        w.set_temp_unit("f")
+        self.assertEqual(f.cpu_temp.value.text(), "185°F")
+        self.assertEqual(f.sliders["nv_temp_target"].value.text(), "189°F")
+        self.assertTrue(f.sliders["ppt_pl1_spl"].value.text().endswith("W"))
+        f.render_cpu_temp({"target": 85, "state": "active"}, 0)
+        self.assertIn("185 °F", f.power_info.text())
+        sent = []
+        w.call = lambda cmd, **kw: sent.append(kw.get("data")) or {}
+        with patch("boreas.gui.fans.run_async", lambda fn, done: done(fn())), \
+                patch.object(w, "refresh", lambda *a: None):
+            f._apply()
+        self.assertEqual([d["cpu_temp"] for d in sent if d], [85])
+        w.fans_window = None
+        f.close()
+
+    # ---- on top ----
+
+    def test_on_top_flag_on_every_window(self):
+        w = self.w
+        sw = self.window()
+        self.assertFalse(sw.on_top.isChecked())
+        self.assertTrue(sw.on_top.isEnabled())
+        sw.on_top.click()
+        self.assertIs(w.settings.values["always_on_top"], True)
+        for window in (w, sw):
+            self.assertTrue(window.windowFlags() & Qt.WindowStaysOnTopHint)
+        self.assertTrue(sw.isVisible())                  # a changed flag hides a window: it is shown again
+        w.open_theme_picker()
+        self.assertTrue(w.theme_picker.windowFlags() & Qt.WindowStaysOnTopHint)   # a window made later too
+        w.theme_picker.close()
+        sw.on_top.click()
+        for window in (w, sw, w.theme_picker):
+            self.assertFalse(window.windowFlags() & Qt.WindowStaysOnTopHint)
+
+    def test_on_top_switch_disabled_where_not_supported(self):
+        with patch.object(self.ontop, "on_top_supported", lambda: False):
+            sw = S.SettingsWindow(self.w)
+        self.assertFalse(sw.on_top.isEnabled())
+        self.assertEqual(sw.on_top.toolTip(), i18n._("Not available on this desktop"))
+        sw.close()
+
+    def test_on_top_support_detection(self):
+        def no_bus(*a):
+            raise AssertionError("D-Bus asked")
+        with patch.object(self.ontop, "is_wayland", lambda: False), patch.object(self.ontop, "_kwin_call", no_bus):
+            self.assertTrue(self.ontop.on_top_supported())
+        with patch.object(self.ontop, "is_wayland", lambda: True), patch.object(self.ontop, "_kwin_call", no_bus), \
+                patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "GNOME"}):
+            self.assertFalse(self.ontop.on_top_supported())
+        runtime = self._tmp("boreas-run-")
+        with patch.object(self.ontop, "is_wayland", lambda: True), \
+                patch.object(self.ontop, "_kwin_call", lambda *a: False), \
+                patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE", "XDG_RUNTIME_DIR": runtime}):
+            self.assertTrue(self.ontop.on_top_supported())
+        with patch.object(self.ontop, "is_wayland", lambda: True), \
+                patch.object(self.ontop, "_kwin_call", lambda *a: None), \
+                patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE", "XDG_RUNTIME_DIR": runtime}):
+            self.assertFalse(self.ontop.on_top_supported())          # KWin does not answer
+        with patch.object(self.ontop, "is_wayland", lambda: True), \
+                patch.object(self.ontop, "_kwin_call", lambda *a: False), \
+                patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE"}):
+            os.environ.pop("XDG_RUNTIME_DIR", None)
+            self.assertFalse(self.ontop.on_top_supported())          # no private folder for the script
+
+    def test_kwin_script_on_wayland(self):
+        self.assertIn("keepAbove = true", self.ontop.build_script(True))
+        self.assertIn("keepAbove = false", self.ontop.build_script(False))
+        self.assertIn("desktopFileName === 'boreas'", self.ontop.build_script(True))
+        runtime = self._tmp("boreas-run-")
+        calls = []
+        w = self.w
+        with patch.object(self.ontop, "is_wayland", lambda: True), \
+                patch.object(self.ontop, "_kwin_call", lambda *a: calls.append(a) or 1), \
+                patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "XDG_CURRENT_DESKTOP": "KDE"}):
+            path = os.path.join(runtime, "boreas-on-top.js")
+            w.apply_on_top()
+            self.assertEqual(calls, [("isScriptLoaded", "boreas-on-top")])   # off at start: only asked once
+            calls.clear()
+            w.apply_on_top()
+            self.assertEqual(calls, [])                  # the answer is kept
+            w.set_on_top(True)
+            self.assertEqual(calls, [("unloadScript", "boreas-on-top"), ("loadScript", path, "boreas-on-top"),
+                                     ("start",)])
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            with open(path) as f:
+                self.assertEqual(f.read(), self.ontop.build_script(True))
+            self.assertFalse(w.windowFlags() & Qt.WindowStaysOnTopHint)   # the Qt flag is not used on Wayland
+            calls.clear()
+            w.apply_on_top()
+            self.assertEqual(calls, [])                  # already applied
+            w.set_on_top(False)
+            self.assertIn(("loadScript", path, "boreas-on-top"), calls)
+            with open(path) as f:
+                self.assertEqual(f.read(), self.ontop.build_script(False))
+            calls.clear()
+            self.ontop.kwin_unload()
+            self.assertEqual(calls, [("unloadScript", "boreas-on-top")])
+            self.assertFalse(os.path.exists(path))
+
+    def test_on_top_on_wayland_without_kwin(self):
+        """GNOME, Hyprland: a switch saved on stays usable to turn it off; KWin is never asked to load
+        anything and no script file is written."""
+        runtime = self._tmp("boreas-run-")
+        calls = []
+        w = self.w
+        w.settings.setValue("always_on_top", True)
+        with patch.object(self.ontop, "is_wayland", lambda: True), \
+                patch.object(self.ontop, "_kwin_call", lambda *a: calls.append(a) or 1), \
+                patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime, "XDG_CURRENT_DESKTOP": "GNOME"}):
+            w.apply_on_top()
+            w.show_near_tray()
+            w.hide()
+            sw = self.window()
+            self.assertTrue(sw.on_top.isChecked())
+            self.assertTrue(sw.on_top.isEnabled())       # can still be turned off
+            self.assertEqual(sw.on_top.toolTip(), i18n._("Not available on this desktop"))
+            sw.on_top.click()
+            self.assertIs(w.settings.values["always_on_top"], False)
+        self.assertIsNone(w._kwin_on_top)                # nothing loaded: nothing to unload at Quit
+        self.assertEqual(calls, [])
+        self.assertEqual(os.listdir(runtime), [])
+        self.assertFalse(w.windowFlags() & Qt.WindowStaysOnTopHint)
+
+    def test_script_never_follows_a_link(self):
+        runtime = self._tmp("boreas-run-")
+        target = os.path.join(runtime, "elsewhere")
+        with open(target, "w") as f:
+            f.write("keep")
+        os.symlink(target, os.path.join(runtime, "boreas-on-top.js"))
+        with patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}):
+            path = self.ontop.write_script(True)
+        self.assertFalse(os.path.islink(path))
+        with open(target) as f:
+            self.assertEqual(f.read(), "keep")
+
+    # ---- notifications ----
+
+    def _mode_change(self, new, **hold):
+        w = self.w
+        w.hold = dict(hold)
+        w.status = {**TestSettingsWindow.FULL, "mode": new}
+        w.render()
+
+    def test_mode_change_from_elsewhere_is_announced_once(self):
+        w = self.w
+        with patch.object(A.QSystemTrayIcon, "supportsMessages", lambda: True), \
+                patch.object(A.QApplication, "activeWindow", lambda: None), \
+                patch.object(w.tray, "showMessage") as show:
+            self._mode_change(0)                          # unchanged: nothing
+            self.assertEqual(show.call_count, 0)
+            self._mode_change(1)
+            self.assertEqual(show.call_count, 1)
+            self.assertEqual(show.call_args[0][:2], ("Boreas", i18n._("Mode: {name}").format(name="Turbo")))
+            self._mode_change(0, mode=(0, 1))             # chosen in Boreas: held, not announced
+            self._mode_change(1, mode_ac=(1, 2))          # the Settings window's Plugged in cell
+            self.assertEqual(show.call_count, 1)
+            self.assertTrue(w.notify("x"))
+            self.assertFalse(w.notify("x"))               # the same text within 2 s
+            w.settings.setValue("notifications", False)
+            self._mode_change(2)
+            self.assertFalse(w.notify("y"))
+            self.assertEqual(show.call_count, 2)
+
+    def test_no_announcement_when_a_boreas_window_has_the_focus_or_on_the_first_status(self):
+        with patch.object(A, "QSettings", lambda *args: FakeSettings()), \
+                patch.object(A.QTimer, "singleShot", lambda *args: None):
+            fresh = A.MainWindow()
+        fresh.timer.stop()
+        fresh.update_timer.stop()
+        self.addCleanup(lambda: (setattr(fresh, "quitting", True), fresh.tray.hide()))
+        with patch.object(A.QSystemTrayIcon, "supportsMessages", lambda: True), \
+                patch.object(A.QApplication, "activeWindow", lambda: None), \
+                patch.object(fresh.tray, "showMessage") as show:
+            fresh.status = {**TestSettingsWindow.FULL, "mode": 1}
+            fresh.render()                                # the first status: nothing was seen before it
+            self.assertEqual(show.call_count, 0)
+        with patch.object(A.QSystemTrayIcon, "supportsMessages", lambda: True), \
+                patch.object(A.QApplication, "activeWindow", lambda: self.w), \
+                patch.object(self.w.tray, "showMessage") as show:
+            self._mode_change(1)
+            self.assertEqual(show.call_count, 0)
+
+    def test_notifications_switch(self):
+        sw = self.window()
+        self.assertTrue(sw.notifications.isChecked())
+        sw.notifications.click()
+        self.assertIs(self.w.settings.values["notifications"], False)
+        with patch.object(A.QSystemTrayIcon, "supportsMessages", lambda: True), \
+                patch.object(self.w.tray, "showMessage") as show:
+            self.assertFalse(self.w.notify("z"))
+        show.assert_not_called()
+
+    # ---- start in the tray ----
+
+    def test_start_in_tray_sets_the_login_entry(self):
+        path = os.path.join(self._tmp("boreas-autostart-"), "autostart", "boreas.desktop")
+        with patch.object(S, "AUTOSTART", path):
+            sw = self.window()
+            self.assertTrue(sw.start_in_tray.isChecked())
+            self.assertFalse(sw.start_in_tray.isEnabled())   # without Start at login it does nothing
+            sw.start_in_tray.setEnabled(True)
+            sw.start_in_tray.click()                     # no login entry: only the setting is kept
+            self.assertIs(self.w.settings.values["start_in_tray"], False)
+            self.assertFalse(os.path.exists(path))
+            sw.autostart.click()
+            self.assertTrue(sw.start_in_tray.isEnabled())
+            with open(path) as f:
+                self.assertEqual(f.read(), S.autostart_entry(False))
+            self.assertIn("Exec=boreas\n", S.autostart_entry(False))
+            sw.start_in_tray.click()
+            with open(path) as f:
+                self.assertEqual(f.read(), S.AUTOSTART_ENTRY)
+            sw.start_in_tray.click()
+            with open(path) as f:
+                self.assertEqual(f.read(), S.autostart_entry(False))
+            with open(path, "w") as f:
+                f.write("[Desktop Entry]\nExec=boreas --hidden --my-flag\n")
+            sw.start_in_tray.click()                     # edited by hand: left alone
+            with open(path) as f:
+                self.assertEqual(f.read(), "[Desktop Entry]\nExec=boreas --hidden --my-flag\n")
+            self.assertIs(self.w.settings.values["start_in_tray"], True)
+
+    # ---- tray icons ----
+
+    def test_plain_tray_icon_has_no_disc(self):
+        colored = A._icon_pixmap(A.ACCENT, 64).toImage()
+        plain = A._icon_pixmap(A.ACCENT, 64, mono="#ffffff").toImage()
+        self.assertEqual(colored.pixelColor(32, 8).alpha(), 255)     # inside the disc, off the lines
+        self.assertEqual(plain.pixelColor(32, 8).alpha(), 0)
+        line = plain.pixelColor(30, 35)                               # on the middle wind line
+        self.assertEqual((line.red(), line.green(), line.blue(), line.alpha()), (255, 255, 255, 255))
+        dark = A._icon_pixmap(A.ACCENT, 64, mono="#1c1c1c").toImage().pixelColor(30, 35)
+        self.assertEqual(dark.name(), "#1c1c1c")
+        self.assertEqual(min(s.width() for s in A.tray_icon(A.ACCENT, mono="#ffffff").availableSizes()), 16)
+
+    def test_tray_style_combo_redraws_the_icon(self):
+        sw = self.window()
+        self.assertEqual(sw.tray_style.currentData(), "color")
+        drawn = []
+        with patch.object(A, "tray_icon", lambda color, mono=None: drawn.append(mono) or A.QIcon()):
+            index = sw.tray_style.findData("dark")
+            sw.tray_style.setCurrentIndex(index)
+            sw.tray_style.activated.emit(index)
+        self.assertEqual(self.w.settings.values["tray_style"], "dark")
+        self.assertEqual(drawn, ["#1c1c1c"])
+        self.w.settings.setValue("tray_style", "purple")
+        self.assertEqual(self.prefs.tray_style(self.w.settings), "color")
+
+    def test_temperature_icon_fits(self):
+        for size in (16, 22):
+            for text in ("67", "153", "--"):
+                with self.subTest(size=size, text=text):
+                    img = self.trayM.temp_pixmap(text, "light", 0, size).toImage()
+                    self.assertTrue(any(img.pixelColor(x, y).alpha() for x in range(size) for y in range(size)))
+                    edge = [(x, y) for x in range(size) for y in (0, size - 1)] + \
+                           [(x, y) for x in (0, size - 1) for y in range(size)]
+                    self.assertFalse(any(img.pixelColor(x, y).alpha() for x, y in edge))
+        img = self.trayM.temp_pixmap("67", "color", 2, 22).toImage()
+        self.assertEqual(img.pixelColor(1, 11).alpha(), 255)           # the dark plate
+        self.assertFalse(self.trayM.tempicon("67", "color", 1).isNull())
+
+    def test_every_tray_menu_refreshes_its_own_keyboard_entry(self):
+        w = self.w
+        osk_text = i18n._("On-screen keyboard")
+        entry = lambda m: next(a for a in m.actions() if a.text() == osk_text)
+        with patch.object(self.trayM, "tray_available", lambda: True), \
+                patch.object(A.inject, "probe", lambda: "missing"):
+            w.settings.setValue("tray_cpu_temp", True)
+            w.status = {**TestSettingsWindow.FULL, "temps": {"cpu": 67}}
+            w._menu_sig = None
+            w.render()
+            menu = w.temp_tray.menus["cpu"]
+            self.assertFalse(entry(w.tray_menu).isEnabled())
+            self.assertFalse(entry(menu).isEnabled())
+        with patch.object(A.inject, "probe", lambda: None):    # /dev/uinput became usable later
+            w.tray_menu.aboutToShow.emit()
+            self.assertTrue(entry(w.tray_menu).isEnabled())    # the menu that opens is the one refreshed
+            menu.aboutToShow.emit()
+            self.assertTrue(entry(menu).isEnabled())
+        with patch.object(A.inject, "probe", lambda: "missing"):
+            menu.aboutToShow.emit()
+            self.assertFalse(entry(menu).isEnabled())
+
+    def test_temperature_icons(self):
+        w = self.w
+        with patch.object(self.trayM, "tray_available", lambda: True):
+            w.status = {**TestSettingsWindow.FULL, "temps": {"cpu": 67},
+                        "gpu": {**TestSettingsWindow.GPU, "dgpu_runtime": "suspended"}}
+            w.render()
+            self.assertEqual(w.temp_tray.icons, {})          # off by default
+            sw = self.window()
+            self.assertFalse(sw.tray_gpu_row.isHidden())
+            sw.tray_cpu.click()
+            self.assertIs(w.settings.values["tray_cpu_temp"], True)
+            cpu = w.temp_tray.icons["cpu"]
+            self.assertTrue(cpu.isVisible())
+            self.assertEqual(cpu.toolTip(), "Boreas CPU · 67°C")
+            self.assertEqual(w.temp_tray._drawn["cpu"], ("67", "color", 0))
+            texts = lambda m: [a.text() for a in m.actions()]
+            self.assertEqual(texts(w.temp_tray.menus["cpu"]), texts(w.tray_menu))   # the same entries
+            self.assertIn(i18n._("Quit"), texts(w.temp_tray.menus["cpu"]))
+            w.status = {**w.status, "modes": w.status["modes"][:2]}
+            w.render()                                        # a changed list reaches its menu too
+            self.assertEqual(texts(w.temp_tray.menus["cpu"]), texts(w.tray_menu))
+            self.assertEqual(w.timer.interval(), 2000)        # hidden window: read as often as with it open
+            sw.tray_gpu.click()
+            gpu = w.temp_tray.icons["gpu"]
+            self.assertEqual(w.temp_tray._drawn["gpu"][0], "--")    # asleep: never asked for its temperature
+            self.assertIn("suspended", gpu.toolTip())
+            with patch.object(cpu, "setIcon") as set_icon:
+                w.render()
+                w.render()
+                set_icon.assert_not_called()                  # the same picture is not sent again
+                w.status = {**w.status, "temps": {"cpu": 91}}
+                w.render()
+                self.assertEqual(set_icon.call_count, 1)
+            self.assertEqual(w.temp_tray._drawn["cpu"], ("91", "color", 2))
+            w.set_temp_unit("f")
+            self.assertEqual(w.temp_tray._drawn["cpu"][0], "196")
+            w.status = {**w.status, "gpu": None}
+            w.render()
+            self.assertFalse(gpu.isVisible())                 # no dGPU: no GPU icon
+            self.assertTrue(sw.tray_gpu_row.isHidden())
+            sw.tray_cpu.click()
+            self.assertFalse(cpu.isVisible())
+        with patch.object(self.trayM, "tray_available", lambda: False):
+            w.temp_tray.icons.clear()
+            w.settings.setValue("tray_cpu_temp", True)
+            w.render()
+            self.assertEqual(w.temp_tray.icons, {})          # no tray: nothing made
+
+    def test_main_tray_icon_is_set_again_only_when_it_changes(self):
+        w = self.w
+        with patch.object(w.tray, "setIcon") as set_icon:
+            w.render()
+            w.render()
+            set_icon.assert_not_called()                  # the same mode and style: nothing sent
+            w.status = {**w.status, "mode": 1}
+            w.render()
+            self.assertEqual(set_icon.call_count, 1)
+            w.set_tray_style("light")
+            self.assertEqual(set_icon.call_count, 2)
+            w.render()
+            self.assertEqual(set_icon.call_count, 2)
+
+    def test_update_check_mark_reaches_every_tray_menu(self):
+        w = self.w
+        env = {k: v for k, v in os.environ.items() if k != "BOREAS_NO_UPDATE_CHECK"}
+        with patch.object(A.update, "packaged", lambda: False), patch.dict(os.environ, env, clear=True), \
+                patch.object(self.trayM, "tray_available", lambda: True), patch.object(w, "check_updates"):
+            sw = self.window()
+            sw.tray_cpu.click()
+            w.render()                                    # the check is on now: every menu is drawn again
+            find = lambda m: next(a for a in m.actions() if a.text() == i18n._("Check for updates automatically"))
+            cpu_menu = w.temp_tray.menus["cpu"]
+            self.assertTrue(find(cpu_menu).isChecked())
+            find(w.tray_menu).toggle()                    # switched off in the main icon's menu
+            self.assertIs(w.settings.values["update_check"], False)
+            w.render()
+            self.assertFalse(find(w.temp_tray.menus["cpu"]).isChecked())   # the CPU icon's menu follows
+            self.assertFalse(find(w.tray_menu).isChecked())
+
+    def test_start_in_tray_warns_without_a_tray(self):
+        with patch.object(self.trayM, "tray_available", lambda: False):
+            sw = S.SettingsWindow(self.w)
+        self.assertEqual(sw.start_in_tray.toolTip(), i18n._("Not available on this desktop"))
+        self.assertEqual(sw.start_in_tray_row.toolTip(), i18n._("Not available on this desktop"))
+        sw.close()
+        with patch.object(self.trayM, "tray_available", lambda: True):
+            sw = S.SettingsWindow(self.w)
+        self.assertEqual(sw.start_in_tray.toolTip(), i18n._("Used with Start at login"))
+        sw.close()
+
+    def test_mode_picked_on_the_fans_page_is_not_announced(self):
+        w = self.w
+        with patch("boreas.gui.fans.run_async"):
+            f = A.FansWindow(w)
+        self.addCleanup(f.close)
+        jobs, sent, then = [], [], []
+        w.call = lambda cmd, **kw: sent.append(cmd) or {}
+        with patch("boreas.gui.fans.run_async", lambda fn, done: jobs.append((fn, done))), \
+                patch.object(w, "refresh", lambda then_=None, **kw: then.append(then_ or kw.get("then"))), \
+                patch.object(f, "_show_entry", lambda r: None), \
+                patch.object(A.QSystemTrayIcon, "supportsMessages", lambda: True), \
+                patch.object(A.QApplication, "activeWindow", lambda: None), \
+                patch.object(w.tray, "showMessage") as show:
+            f._select_mode(1, activate=True)
+            self.assertEqual(w.hold["mode"][0], 1)        # held from the click on
+            fn, done = jobs.pop()
+            done(fn())
+            self.assertEqual(sent, ["set_mode", "get_mode"])
+            w.status = {**TestSettingsWindow.FULL, "mode": 1}
+            w.render()                                    # its status arrives while another app has the focus
+            show.assert_not_called()
+            then.pop()()                                  # the first fresh status lets it go
+            self.assertNotIn("mode", w.hold)
+            sent.clear()
+            f._select_mode(1, activate=True)              # already the mode: nothing sent, nothing held
+            self.assertNotIn("mode", w.hold)
+            fn, done = jobs.pop()
+            done(fn())
+            self.assertEqual(sent, ["get_mode"])
+            f.mode_id = f.loaded_mode = 2
+            with patch.object(f, "_set_status", lambda *a: None):
+                f._apply()                                # Apply on another mode switches to it: held too
+            self.assertEqual(w.hold["mode"][0], 2)
+            fn, done = jobs.pop()
+            done(fn())
+            self.assertEqual(sent[-2:][0], "set_mode")
+            then.pop()()
+            self.assertNotIn("mode", w.hold)
+            show.assert_not_called()
+
+
+class FakeScreenBackend:
+    """Stands in for the portal capture: the test hands frames to on_frame itself."""
+
+    made = []
+
+    def __init__(self, on_frame, on_error):
+        self.on_frame, self.on_error = on_frame, on_error
+        self.active = False
+        FakeScreenBackend.made.append(self)
+
+    def start(self):
+        self.active = True
+
+    def stop(self):
+        self.active = False
+
+
+class FakeFrame:
+    def __init__(self, image):
+        self.image = image
+        self.converted = 0
+
+    def toImage(self):
+        self.converted += 1
+        return self.image
+
+
+def screen_image(left, right, bottom=None):
+    """A 1920x1080 screen: two halves, and an optional color on its bottom quarter."""
+    from PySide6.QtGui import QColor, QImage, QPainter
+    image = QImage(1920, 1080, QImage.Format_RGB32)
+    p = QPainter(image)
+    p.fillRect(0, 0, 960, 1080, QColor(*left))
+    p.fillRect(960, 0, 960, 1080, QColor(*right))
+    if bottom is not None:
+        p.fillRect(0, 810, 1920, 270, QColor(*bottom))
+    p.end()
+    return image
+
+
+class TestAmbientCapture(CardwireIsolation):
+    """Screen colors in the window: frames are reduced to a few colors and sent at most 10 times a second."""
+
+    def setUp(self):
+        super().setUp()
+        from boreas.gui import ambient as M
+        self.M = M
+        self.now = [0.0]
+        self.sent = []
+        FakeScreenBackend.made = []
+        self.capture = M.AmbientCapture(lambda cols, done: self.sent.append((cols, done)),
+                                        backend_factory=FakeScreenBackend, clock=lambda: self.now[0])
+
+    def offer(self, frame, later=0.1):
+        self.now[0] += later
+        self.capture.offer(frame)
+
+    def test_columns_of_the_upper_screen_left_to_right(self):
+        cols = self.M.screen_columns(screen_image((200, 40, 40), (30, 30, 200), bottom=(0, 255, 0)))
+        self.assertEqual(len(cols), self.M.COLUMNS)
+        self.assertEqual(cols[0], cols[7])
+        self.assertEqual(cols[8], cols[-1])
+        self.assertGreater(cols[0][0], 200 - 1)
+        self.assertLess(cols[0][1], 40)                     # saturation boosted: the red is stronger
+        self.assertGreater(cols[-1][2], cols[-1][0])
+        self.assertTrue(all(c[1] < 60 for c in cols))       # the green bottom quarter is left out
+        self.assertEqual(self.M.boost((50, 50, 50)), (50, 50, 50))   # gray stays gray
+
+    def test_sends_changed_columns_at_most_ten_times_a_second(self):
+        c = self.capture
+        c.start()
+        self.assertTrue(c.running)
+        self.assertTrue(FakeScreenBackend.made[0].active)
+        red = FakeFrame(screen_image((255, 0, 0), (255, 0, 0)))
+        self.offer(red)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0][0][0], [255, 0, 0])
+        self.sent[0][1]({"active": True})
+        self.offer(red, later=0.05)                          # too soon: not even converted
+        self.assertEqual(red.converted, 1)
+        self.offer(red)                                      # the same colors: nothing sent
+        self.assertEqual(red.converted, 2)
+        self.assertEqual(len(self.sent), 1)
+        blue = FakeFrame(screen_image((0, 0, 255), (255, 0, 0)))
+        self.offer(blue)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.sent[1][0][0], [0, 0, 255])
+        self.offer(red)                                      # the answer has not come yet: wait for it
+        self.assertEqual(len(self.sent), 2)
+        self.sent[1][1]({"active": True})
+        self.offer(red)
+        self.assertEqual(len(self.sent), 3)
+
+    def test_stops_when_the_service_says_another_lighting_is_in_use(self):
+        c = self.capture
+        c.start()
+        self.offer(FakeFrame(screen_image((255, 0, 0), (0, 0, 255))))
+        self.sent[0][1]({"active": False})
+        self.assertFalse(c.running)
+        self.assertFalse(FakeScreenBackend.made[0].active)
+        self.offer(FakeFrame(screen_image((0, 255, 0), (0, 0, 255))))
+        self.assertEqual(len(self.sent), 1)                  # nothing after the stop
+        c.start()
+        self.assertFalse(c.released)                         # started again: not released any more
+        self.offer(FakeFrame(screen_image((255, 0, 0), (0, 0, 255))))
+        self.sent[-1][1]({"active": False})
+        self.assertTrue(c.released)
+
+    def test_a_frame_the_service_did_not_write_is_sent_again(self):
+        c = self.capture
+        c.start()
+        light = FakeFrame(screen_image((200, 200, 200), (200, 200, 200)))
+        dark = FakeFrame(screen_image((0, 0, 0), (0, 0, 0)))
+        self.offer(light)
+        self.sent[0][1]({"active": True, "written": True})
+        self.offer(dark)
+        self.assertEqual(len(self.sent), 2)
+        self.sent[1][1]({"active": True, "written": False, "retry": 0.15})   # too soon for the keyboard
+        self.now[0] += 0.1
+        c.tick()
+        self.assertEqual(len(self.sent), 2)                  # not before "retry"
+        self.now[0] += 0.06
+        c.tick()                                             # a still screen sends no frame: the timer does
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual(self.sent[2][0][0], [0, 0, 0])
+        self.sent[2][1]({"active": True, "written": True})
+        self.now[0] += 0.1
+        c.tick()
+        self.assertEqual(len(self.sent), 3)                  # written: nothing more until the keepalive
+
+    def test_a_still_screen_is_sent_again_as_a_keepalive(self):
+        c = self.capture
+        c.start()
+        red = FakeFrame(screen_image((255, 0, 0), (255, 0, 0)))
+        self.offer(red)
+        self.sent[0][1]({"active": True, "written": True})
+        self.now[0] += self.M.KEEPALIVE - 0.2
+        c.tick()
+        self.assertEqual(len(self.sent), 1)
+        self.now[0] += 0.3
+        c.tick()                                             # the service may have put the saved color back
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(self.sent[1][0][0], [255, 0, 0])
+        self.assertTrue(c.timer.isActive())
+        c.stop()
+        self.assertFalse(c.timer.isActive())
+
+    def test_a_failed_call_is_tried_again_and_reported(self):
+        c = self.capture
+        changes = []
+        c.changed.connect(lambda: changes.append(c.send_error))
+        c.start()
+        self.offer(FakeFrame(screen_image((255, 0, 0), (0, 0, 255))))
+        self.sent[0][1](A.DaemonError("Could not connect to boreasd"))
+        self.assertTrue(c.running)                           # a restart or a busy service is not the end
+        self.assertEqual(c.send_error, "Could not connect to boreasd")
+        self.assertIn("Could not connect to boreasd", changes)
+        self.now[0] += self.M.ERROR_RETRY - 0.5
+        c.tick()
+        self.assertEqual(len(self.sent), 1)                  # not hammered
+        self.now[0] += 0.6
+        c.tick()
+        self.assertEqual(len(self.sent), 2)
+        self.sent[1][1]({"active": True, "written": True})
+        self.assertEqual(c.send_error, "")
+        self.assertEqual(c.error, "")
+
+    def test_a_backend_that_cannot_start_is_reported(self):
+        def broken(on_frame, on_error):
+            raise ImportError("No module named 'PySide6.QtMultimedia'")
+        c = self.M.AmbientCapture(lambda cols, done: None, backend_factory=broken)
+        c.start()
+        self.assertFalse(c.running)
+        self.assertIn("QtMultimedia", c.error)
+        c = self.capture
+        c.start()
+        FakeScreenBackend.made[0].on_error("The user refused")   # the portal said no
+        self.assertFalse(c.running)
+        self.assertEqual(c.error, "The user refused")
+
+
+class TestAmbientWindow(CardwireIsolation):
+    """The keyboard card runs the capture only while the service says screen colors are in use."""
+
+    MODES = ["static", "breathe", "cycle", "strobe", "ambient", "heatmap", "gpu", "battery"]
+    STATUS = {**TestAuraSecondColor.STATUS, "aura_modes": MODES,
+              "aura": {"mode": "ambient", "color": [255, 0, 0], "color2": None, "speed": "normal"}}
+
+    def setUp(self):
+        super().setUp()
+        self.w = A.MainWindow()
+        self.w.settings = FakeSettings()
+        FakeScreenBackend.made = []
+        self.w.ambient._factory = FakeScreenBackend
+        self.w.busy = False
+        self.jobs = []
+        self.orig = A.run_async
+        A.run_async = lambda fn, cb=None: self.jobs.append((fn, cb))
+
+    def tearDown(self):
+        A.run_async = self.orig
+        self.w.ambient.stop()
+        self.w.quitting = True
+        self.w.tray.hide()
+
+    def show(self, **status):
+        self.w.status = {**self.STATUS, **status}
+        self.w.render()
+
+    def test_effect_offered_with_its_color_and_no_speed(self):
+        w = self.w
+        self.show(ambient_active=True)
+        self.assertEqual(w.aura_mode.currentData(), "ambient")
+        self.assertEqual(w.aura_mode.currentText(), "Ekran renkleri")
+        self.assertFalse(w.aura_color.isHidden())            # the color shown until the first frame
+        self.assertFalse(w.aura_speed.isEnabled())
+        self.assertFalse(w.aura_ambient_hint.isHidden())
+        self.assertEqual(w.aura_ambient_hint.text(), "Ekran renkleri Boreas tepside çalışırken geçerlidir\n"
+                         "Masaüstü sorunca ekran paylaşımına izin verin")
+        w.ambient.got_frame = True
+        w._render_ambient_hint()
+        self.assertEqual(w.aura_ambient_hint.text(), "Ekran renkleri Boreas tepside çalışırken geçerlidir")
+        self.assertTrue(w.settings.values["ambient_seen"])
+        w.aura_mode.setCurrentIndex(w.aura_mode.findData("static"))
+        w._show_color2()
+        self.assertTrue(w.aura_ambient_hint.isHidden())
+
+    def test_capture_follows_the_status(self):
+        w = self.w
+        self.show(ambient_active=False)
+        self.assertFalse(w.ambient.running)
+        self.show(ambient_active=True)
+        self.assertTrue(w.ambient.running)
+        self.assertEqual(len(FakeScreenBackend.made), 1)
+        self.show(ambient_active=True)
+        self.assertEqual(len(FakeScreenBackend.made), 1)     # not started twice
+        self.show(ambient_active=True, screen_awake=False)
+        self.assertFalse(w.ambient.running)                  # the screen is off
+        self.show(ambient_active=True)
+        self.assertTrue(w.ambient.running)
+        self.show(ambient_active=False)                      # a game profile took over
+        self.assertFalse(w.ambient.running)
+        w.ambient.start()
+        w.quit_app()
+        self.assertFalse(w.ambient.running)
+
+    def test_frames_go_to_the_service(self):
+        w = self.w
+        self.show(ambient_active=True)
+        FakeScreenBackend.made[0].on_frame(FakeFrame(screen_image((255, 0, 0), (0, 0, 255))))
+        fn, done = self.jobs[-1]
+        with patch.object(A, "call", return_value={"active": True}) as call:
+            done(fn())
+        cmd, kw = call.call_args.args[0], call.call_args.kwargs
+        self.assertEqual(cmd, "aura_frame")
+        self.assertEqual(kw["cols"][0], [255, 0, 0])
+        self.assertEqual(kw["cols"][-1], [0, 0, 255])
+        self.assertTrue(w.ambient.running)
+
+    def test_a_refused_capture_is_not_asked_again_until_chosen_again(self):
+        w = self.w
+        self.show(ambient_active=True)
+        FakeScreenBackend.made[0].on_error("refused")
+        self.assertEqual(w.aura_ambient_hint.text(), "Ekran görüntüsü alınamıyor")
+        self.show(ambient_active=True)
+        self.assertEqual(len(FakeScreenBackend.made), 1)     # no new share dialog every two seconds
+        sent = []
+        w.action = lambda cmd, **kw: sent.append((cmd, kw))
+        w.set_aura()
+        self.assertEqual(sent[-1][0], "set_aura")
+        self.assertEqual(sent[-1][1]["mode"], "ambient")
+        self.show(ambient_active=True)
+        self.assertEqual(len(FakeScreenBackend.made), 2)
+        self.assertTrue(w.ambient.running)
+        self.assertEqual(w.aura_ambient_hint.text(), "Ekran renkleri Boreas tepside çalışırken geçerlidir\n"
+                         "Masaüstü sorunca ekran paylaşımına izin verin")
+
+    def test_a_service_error_is_shown_and_capture_goes_on(self):
+        w = self.w
+        self.show(ambient_active=True)
+        FakeScreenBackend.made[0].on_frame(FakeFrame(screen_image((255, 0, 0), (0, 0, 255))))
+        _fn, done = self.jobs[-1]
+        done(A.DaemonError("Could not connect to boreasd"))
+        self.assertTrue(w.ambient.running)
+        self.assertNotEqual(w.aura_ambient_hint.text(), "Ekran renkleri Boreas tepside çalışırken geçerlidir\n"
+                            "Masaüstü sorunca ekran paylaşımına izin verin")
+        self.assertFalse(w.aura_ambient_hint.isHidden())
+        self.show(ambient_active=True)
+        self.assertEqual(len(FakeScreenBackend.made), 1)     # still the same capture, no new share dialog
+
+    def test_capture_starts_again_after_a_short_takeover(self):
+        w = self.w
+        self.show(ambient_active=True)
+        FakeScreenBackend.made[0].on_frame(FakeFrame(screen_image((255, 0, 0), (0, 0, 255))))
+        _fn, done = self.jobs[-1]
+        done({"active": False})                              # a frame raced a game profile
+        self.assertFalse(w.ambient.running)
+        self.show(ambient_active=True)                       # the service says screen colors again
+        self.assertTrue(w.ambient.running)
+        self.assertEqual(len(FakeScreenBackend.made), 2)
+
+    def test_hint_hidden_while_another_profile_is_in_charge(self):
+        w = self.w
+        self.show(ambient_active=False)
+        self.assertEqual(w.aura_mode.currentData(), "ambient")
+        self.assertTrue(w.aura_ambient_hint.isHidden())
+        self.show(ambient_active=True)
+        self.assertFalse(w.aura_ambient_hint.isHidden())
+
+
+class TestFnLockRow(CardwireIsolation):
+    """The Fn lock switch in the Keys card of the Settings window."""
+
+    def setUp(self):
+        super().setUp()
+        runner = patch.object(A, "run_async", side_effect=lambda fn, cb=None: None)
+        runner.start()
+        self.addCleanup(runner.stop)
+        with patch.object(A, "QSettings", return_value=FakeSettings()):
+            self.w = A.MainWindow()
+        self.w.timer.stop()
+        self.w.status = {**TestHeldSelection.STATUS, "keys_listening": False,
+                         "rog_key": "open", "fan_key": "next_mode"}
+        self.w.busy = False
+
+    def tearDown(self):
+        self.close_window(self.w)
+    close_window = TestKeyControls.close_window
+    settings_window = TestKeyControls.settings_window
+
+    def test_row_visible_only_when_the_service_found_a_keyboard(self):
+        w = self.w
+        w.show()
+        sw = self.settings_window()
+        self.assertTrue(sw.fn_lock_row.isHidden())
+        w.status["fn_lock"] = {"available": False, "value": None}
+        w.render()
+        self.assertTrue(sw.fn_lock_row.isHidden())
+        self.assertTrue(sw.keys_card.isHidden())
+        w.status["fn_lock"] = {"available": True, "value": None}
+        w.render()
+        # the Keys card is shown for the Fn lock alone, with no line above the first row
+        self.assertFalse(sw.keys_card.isHidden())
+        sw.show_page("keyboard")
+        self.assertTrue(sw.fn_lock.isVisible())
+        self.assertTrue(sw.fn_lock_hint.isVisible())
+        self.assertTrue(sw.fn_lock_line.isHidden())
+        self.assertTrue(all(widget.isHidden() for widget in sw.key_rows))
+        w.status["keys_listening"] = True
+        w.render()
+        self.assertTrue(sw.fn_lock_line.isVisible())
+
+    def test_value_none_shows_off_and_true_shows_on(self):
+        w = self.w
+        sw = self.settings_window()
+        for value, checked in ((None, False), (True, True), (False, False)):
+            w.status["fn_lock"] = {"available": True, "value": value}
+            w.render()
+            self.assertEqual(sw.fn_lock.isChecked(), checked)
+
+    def test_the_hint_says_what_on_and_off_do_whatever_the_switch_shows(self):
+        """The hint once named only the on state and was hidden under an off switch, so an off switch did not
+        say what turning it on does. It now names both states and stays the same."""
+        w = self.w
+        w.action = lambda cmd, **kw: None
+        sw = self.settings_window()
+        text = i18n._("On: media keys work without Fn. Off: F1-F12 work without Fn. Fn+Esc changes it too.")
+        for value in (None, True, False):
+            w.status["fn_lock"] = {"available": True, "value": value}
+            w.render()
+            self.assertEqual(sw.fn_lock_hint.text(), text)
+            self.assertFalse(sw.fn_lock_hint.isHidden())
+        sw.fn_lock.click()  # off --> on by hand
+        self.assertEqual(sw.fn_lock_hint.text(), text)
+
+    def test_switch_click_sends_the_new_value_with_hold(self):
+        sent = []
+        self.w.action = lambda cmd, **kw: sent.append((cmd, kw))
+        self.w.status["fn_lock"] = {"available": True, "value": None}
+        self.w.show()
+        sw = self.settings_window()
+        sw.fn_lock.click()
+        self.assertEqual(sent, [("set_fn_lock", {"hold": ("fn_lock", True), "value": True})])
+        sw.fn_lock.click()
+        self.assertEqual(sent[-1], ("set_fn_lock", {"hold": ("fn_lock", False), "value": False}))
+
+    def test_held_value_wins_until_the_service_answers(self):
+        w = self.w
+        w.status["fn_lock"] = {"available": True, "value": False}
+        sw = self.settings_window()
+        w.hold["fn_lock"] = (True, 1)
+        w.render()
+        self.assertTrue(sw.fn_lock.isChecked())
+
+
+class SettingsBase(CardwireIsolation):
+    """A main window with a fake status; every action is recorded, nothing reaches the service."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(A, "run_async", lambda *a, **k: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with patch.object(A, "QSettings", lambda *args: FakeSettings()), \
+                patch.object(A.QTimer, "singleShot", lambda *args: None):
+            self.w = A.MainWindow()
+        self.w.timer.stop()
+        self.w.update_timer.stop()
+        self.w.busy = False
+        self.w.status = dict(TestSettingsWindow.FULL)
+        self.sent = []
+        self.w.action = lambda cmd, after=None, **kw: self.sent.append((cmd, kw))
+        self.w.render()
+
+    def tearDown(self):
+        if self.w.settings_window is not None:
+            self.w.settings_window.close()
+        self.w.quitting = True
+        self.w.tray.hide()
+        self.w.close()
+
+    def window(self, **status):
+        self.w.status = {**TestSettingsWindow.FULL, **status}
+        self.w.open_settings()
+        return self.w.settings_window
+
+
+class TestHardwareSwitchesCard(SettingsBase):
+    BOOT = {"current": 0, "min": None, "max": None, "default": None, "choices": [0, 1]}
+
+    def test_card_hidden_without_any_switch(self):
+        sw = self.window()
+        self.assertTrue(sw.devices_card.isHidden())
+        sw = self.window(devices={"camera": None, "touchpad": None, "touchscreen": None}, status_led=None)
+        sw.render()
+        self.assertTrue(sw.devices_card.isHidden())
+
+    def test_rows_follow_the_status_with_lines_only_between_rows(self):
+        sw = self.window(attrs={"boot_sound": self.BOOT},
+                         devices={"camera": True, "touchpad": False, "touchscreen": None}, status_led=None)
+        self.assertFalse(sw.devices_card.isHidden())
+        shown = {key: not sw.device_rows[key].isHidden() for key in sw.device_rows}
+        self.assertEqual(shown, {"boot_sound": True, "camera": True, "touchpad": True, "touchscreen": False,
+                                 "status_led": False})
+        self.assertTrue(sw.device_lines["boot_sound"].isHidden())
+        self.assertFalse(sw.device_lines["camera"].isHidden())
+        self.assertFalse(sw.device_switches["boot_sound"].isChecked())
+        self.assertTrue(sw.device_switches["camera"].isChecked())
+        self.assertFalse(sw.device_switches["touchpad"].isChecked())
+        self.assertFalse(sw.device_hint.isHidden())        # the touchpad is off: it comes back after a restart
+        self.w.status = {**self.w.status, "devices": {"camera": True, "touchpad": True, "touchscreen": None}}
+        sw.render()
+        self.assertTrue(sw.device_hint.isHidden())
+        self.assertEqual(sw.device_rows["camera"].findChild(A.QLabel).text(), "Kamera")
+
+    def test_switches_send_their_commands_with_hold(self):
+        sw = self.window(attrs={"boot_sound": self.BOOT}, status_led=True,
+                         devices={"camera": True, "touchpad": True, "touchscreen": True})
+        for key in ("boot_sound", "camera", "touchpad", "touchscreen", "status_led"):
+            sw.device_switches[key].click()
+        self.assertEqual(self.sent, [
+            ("set_boot_sound", {"hold": ("dev_boot_sound", True), "value": 1}),
+            ("set_device", {"hold": ("dev_camera", False), "name": "camera", "enabled": False}),
+            ("set_device", {"hold": ("dev_touchpad", False), "name": "touchpad", "enabled": False}),
+            ("set_device", {"hold": ("dev_touchscreen", False), "name": "touchscreen", "enabled": False}),
+            ("set_status_led", {"hold": ("dev_status_led", False), "value": False})])
+        self.w.hold["dev_camera"] = (False, 1)
+        sw.render()
+        self.assertFalse(sw.device_switches["camera"].isChecked())   # held until a fresh status
+
+    def test_aura_key_row_and_available_actions(self):
+        with patch.object(S.sessionactions, "audio_available", return_value=False):
+            sw = self.window(aura_key="none", key_actions=["open", "next_mode", "none", "camera"])
+            self.w.screen_rates = []
+            sw.render()
+            items = [sw.aura_key.itemData(i) for i in range(sw.aura_key.count())]
+            self.assertEqual(items, ["open", "next_mode", "camera", "none"])
+            self.assertFalse(sw.aura_key_row.isHidden())
+            # a stored action this laptop cannot run now stays visible, so nothing changes silently
+            self.w.status = {**self.w.status, "rog_key": "overdrive"}
+            sw.render()
+            self.assertEqual(sw.rog_key.currentData(), "overdrive")
+            self.assertIn("overdrive", [sw.rog_key.itemData(i) for i in range(sw.rog_key.count())])
+        self.assertEqual(sw.aura_key.itemText(0), "Boreas'ı aç")
+        self.assertNotIn("next_effect", [sw.rog_key.itemData(i) for i in range(sw.rog_key.count())])
+        self.w.status = {**self.w.status, "key_actions": ["open", "next_mode", "none", "next_effect"]}
+        sw.render()
+        self.assertIn("Sonraki ışık efekti", [sw.aura_key.itemText(i) for i in range(sw.aura_key.count())])
+        status = dict(self.w.status)
+        del status["aura_key"]                                       # a service from before the Aura key
+        self.w.status = status
+        sw.render()
+        self.assertTrue(sw.aura_key_row.isHidden())
+        self.assertFalse(sw.rog_key.isHidden())
+
+
+class TestKeyEvents(SettingsBase):
+    def test_waiter_emits_new_events_only(self):
+        waiter = A.KeyWaiter()
+        got, requests = [], []
+        waiter.actions.connect(lambda events: got.append(events))
+        replies = iter((
+            {"open": 0, "seq": 3, "events": [{"seq": 3, "action": "mic_mute"}]},   # before the app: ignored
+            {"open": 0, "seq": 5, "events": [{"seq": 4, "action": "mic_mute"}, {"seq": 5, "action": "overdrive",
+                                                                               "value": 1}]},
+            A.DaemonError("restart"),
+            {"open": 0, "seq": 0, "events": []},
+            {"open": 0, "seq": 1, "events": [{"seq": 1, "action": "camera", "value": False}, "junk"]}))
+
+        def fake_call(cmd, **kw):
+            requests.append(kw.get("since_seq", "absent"))
+            try:
+                reply = next(replies)
+            except StopIteration:
+                waiter.stopped.set()
+                return {"open": 0, "seq": 1, "events": []}
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        with patch.object(A, "call", side_effect=fake_call), patch.object(waiter.stopped, "wait"):
+            waiter.run()
+        self.assertEqual(got, [[{"seq": 4, "action": "mic_mute"}, {"seq": 5, "action": "overdrive", "value": 1}],
+                               [{"seq": 1, "action": "camera", "value": False}]])
+        self.assertEqual(requests[:5], [0, 3, 5, 0, 0])
+
+    def test_waiter_with_an_old_service_sends_no_since_seq_after_the_first(self):
+        waiter = A.KeyWaiter()
+        requests = []
+
+        def fake_call(cmd, **kw):
+            requests.append(kw.get("since_seq", "absent"))
+            if len(requests) == 3:
+                waiter.stopped.set()
+            return {"open": 0}
+        with patch.object(A, "call", side_effect=fake_call):
+            waiter.run()
+        self.assertEqual(requests, [0, "absent", "absent"])
+
+    def run_events(self, events, **patches):
+        shown = []
+        with patch.object(self.w.tray, "showMessage", side_effect=lambda *a: shown.append(a[1])), \
+                patch.object(A, "run_async", lambda fn, cb=None: cb(fn())), \
+                patch.object(self.w, "refresh"):
+            self.w._key_events(events)
+        return shown
+
+    def test_session_actions_and_notifications(self):
+        with patch.object(SA, "toggle_mic", return_value=True), patch.object(SA, "toggle_speaker", return_value=False):
+            shown = self.run_events([{"seq": 1, "action": "mic_mute"}, {"seq": 2, "action": "speaker_mute"}])
+        self.assertEqual(shown, ["Mikrofon sessiz", "Hoparlörler açık"])
+        with patch.object(SA, "toggle_mic", return_value=None):
+            self.assertEqual(self.run_events([{"seq": 3, "action": "mic_mute"}]), [])
+        shown = self.run_events([{"action": "overdrive", "value": 0}, {"action": "camera", "value": True},
+                                 {"action": "touchpad", "value": False},
+                                 {"action": "kbd_brightness", "value": 2, "max": 3},
+                                 {"action": "next_effect", "value": "rainbow"}, {"action": "unknown"}])
+        self.assertEqual(shown, ["Overdrive kapalı", "Kamera açık", "Dokunmatik yüzey kapalı",
+                                 "Klavye parlaklığı: 2/3", "Işık: Gökkuşağı"])
+
+    def test_notifications_can_be_turned_off(self):
+        self.w.settings = FakeSettings(notifications=False)
+        self.assertEqual(self.run_events([{"action": "camera", "value": True}]), [])
+
+    def test_refresh_rate_steps_up_and_wraps(self):
+        self.w.screen_rates, self.w.screen_current = [60, 240], 60
+        rates = []
+        with patch.object(self.w, "set_screen", side_effect=rates.append):
+            shown = self.run_events([{"action": "refresh_rate"}])
+            shown += self.run_events([{"action": "refresh_rate"}])
+        self.assertEqual(rates, [240, 60])
+        self.assertEqual(shown, ["Yenileme hızı: 240 Hz", "Yenileme hızı: 60 Hz"])
+        self.w.screen_rates = []
+        with patch.object(self.w, "set_screen") as set_screen:
+            self.assertEqual(self.run_events([{"action": "refresh_rate"}]), [])
+        set_screen.assert_not_called()
+
+
+class Done:
+    def __init__(self, stdout="", returncode=0):
+        self.stdout, self.returncode = stdout, returncode
+
+
+class TestSessionActions(unittest.TestCase):
+    def test_wpctl_toggle_and_state(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(args)
+            return Done("Volume: 0.32 [MUTED]\n" if args[1] == "get-volume" else "")
+        with patch.object(SA.shutil, "which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch.object(SA.subprocess, "run", side_effect=run):
+            self.assertIs(SA.toggle_mic(), True)
+        self.assertEqual(calls, [["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
+                                 ["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"]])
+        with patch.object(SA.shutil, "which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch.object(SA.subprocess, "run", return_value=Done("Volume: 0.40\n")):
+            self.assertIs(SA.toggle_speaker(), False)
+
+    def test_pactl_fallback_and_missing_tools(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(args)
+            self.assertEqual(kw["env"]["LC_ALL"], "C")
+            return Done("Mute: yes\n" if args[1].startswith("get") else "")
+        with patch.object(SA.shutil, "which", side_effect=lambda name: "/usr/bin/pactl" if name == "pactl" else None), \
+                patch.object(SA.subprocess, "run", side_effect=run):
+            self.assertIs(SA.toggle_speaker(), True)
+        self.assertEqual(calls[0], ["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"])
+        with patch.object(SA.shutil, "which", return_value=None):
+            self.assertIsNone(SA.toggle_mic())
+            self.assertFalse(SA.audio_available())
+        with patch.object(SA.shutil, "which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch.object(SA.subprocess, "run", return_value=Done("", 1)):
+            self.assertIsNone(SA.toggle_mic())
+        with patch.object(SA.shutil, "which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch.object(SA.subprocess, "run", side_effect=OSError):
+            self.assertIsNone(SA.toggle_mic())
+
+    def test_wpctl_toggle_with_unreadable_state_does_not_toggle_again(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(args)
+            return Done("", 1 if args[1] == "get-volume" else 0)
+        with patch.object(SA.shutil, "which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch.object(SA.subprocess, "run", side_effect=run):
+            self.assertIsNone(SA.toggle_mic())
+        self.assertEqual(calls, [["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"],
+                                 ["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"]])
+
+    def test_next_rate(self):
+        self.assertEqual(SA.next_rate([240, 60], 60), 240)
+        self.assertEqual(SA.next_rate([60, 240], 240), 60)
+        self.assertEqual(SA.next_rate([60, 120, 240], 90), 120)
+        self.assertEqual(SA.next_rate([60, 240], None), 60)
+        self.assertIsNone(SA.next_rate([], 60))
+
+
+class TestScreenBrightness(SettingsBase):
+    def test_powerdevil_parsing(self):
+        answers = {"brightness": Done("i 5000\n"), "brightnessMax": Done("i 10000\n"),
+                   "knownSafeBrightnessMin": Done("i 0\n"), "setBrightnessSilent": Done("")}
+        calls = []
+
+        def run(args, **kw):
+            calls.append(args)
+            return answers[args[6]]
+        with patch.object(BR, "_busctl", REAL_BUSCTL), patch.object(BR.subprocess, "run", side_effect=run):
+            self.assertEqual(BR.read(), (5000, 1, 10000))
+            self.assertTrue(BR.write(2500))
+        self.assertEqual(calls[-1][-3:], ["setBrightnessSilent", "i", "2500"])
+        self.assertEqual(calls[0][:3], ["busctl", "--user", "call"])
+        with patch.object(BR, "_busctl", REAL_BUSCTL), patch.object(BR.subprocess, "run", side_effect=OSError):
+            self.assertIsNone(BR.read())
+            self.assertFalse(BR.write(1))
+        with patch.object(BR, "_busctl", REAL_BUSCTL), \
+                patch.object(BR.subprocess, "run", return_value=Done("", 1)):
+            self.assertFalse(BR.write(1))
+        self.assertEqual((BR.to_value(5, 1, 10000), BR.to_value(0, 1, 10000), BR.to_value(100, 1, 10000)),
+                         (500, 500, 10000))
+        self.assertEqual(BR.to_value(5, 1, 3), 1)
+        self.assertEqual(BR.to_percent(10000, 10000), 100)
+
+    def test_one_write_at_a_time_newest_value_last_and_fallback(self):
+        control = self.w.screen_brightness_control
+        control.range = (1, 10000)
+        jobs, fallback = [], []
+        control.fallback = lambda pct, done: (fallback.append(pct), done())
+        slider = self.w.screen_brightness
+        with patch.object(BR, "run_async", lambda fn, cb: jobs.append((fn, cb))), \
+                patch.object(BR, "write", return_value=True) as write:
+            slider.setValue(40)
+            slider.setValue(50)
+            self.assertEqual(jobs, [])                 # the timer has not fired yet
+            control.flush()
+            slider.setValue(60)
+            slider.setValue(70)
+            control.flush()                            # a write is running: the newest waits
+            self.assertEqual(len(jobs), 1)
+            fn, cb = jobs.pop()
+            cb(fn())
+            fn, cb = jobs.pop()                        # the waiting value goes next
+            cb(fn())
+            self.assertEqual([c.args[0] for c in write.call_args_list], [5000, 7000])
+            self.assertEqual(self.w.screen_brightness_value.text(), "70%")
+        with patch.object(BR, "run_async", lambda fn, cb: cb(fn())), patch.object(BR, "write", return_value=False):
+            slider.setValue(30)
+            control.flush()
+        self.assertEqual(fallback, [30])
+
+    def test_debounce_timer_sends_one_write(self):
+        control = self.w.screen_brightness_control
+        control.range = (1, 100)
+        with patch.object(BR, "run_async", lambda fn, cb: cb(fn())), patch.object(BR, "write", return_value=True) as write:
+            for value in (20, 30, 40):
+                self.w.screen_brightness.setValue(value)
+            deadline = time.monotonic() + 2
+            while not write.called and time.monotonic() < deadline:
+                qa.processEvents()
+                time.sleep(0.01)
+        write.assert_called_once_with(40)
+
+    def test_without_powerdevil_the_service_writes(self):
+        self.w.action = lambda cmd, after=None, completed=None, **kw: self.sent.append((cmd, kw))
+        control = self.w.screen_brightness_control
+        control.range = None
+        with patch.object(BR, "run_async", lambda fn, cb: cb(fn())):
+            self.w.screen_brightness.setValue(55)
+            control.flush()
+        self.assertEqual(self.sent[-1], ("set_backlight", {"percent": 55}))
+
+    def test_service_writes_run_one_at_a_time_in_order(self):
+        answers = []
+        self.w.action = lambda cmd, after=None, completed=None, **kw: (self.sent.append((cmd, kw)),
+                                                                        answers.append(completed))
+        control = self.w.screen_brightness_control
+        control.range = None
+        with patch.object(BR, "run_async", lambda fn, cb: cb(fn())):
+            self.w.screen_brightness.setValue(40)
+            control.flush()
+            self.w.screen_brightness.setValue(50)
+            self.w.screen_brightness.setValue(60)
+            control.flush()                            # the service has not answered: the newest waits
+            self.assertEqual([kw for cmd, kw in self.sent if cmd == "set_backlight"], [{"percent": 40}])
+            answers.pop(0)({"ok": True})
+            self.assertEqual([kw for cmd, kw in self.sent if cmd == "set_backlight"],
+                             [{"percent": 40}, {"percent": 60}])
+            answers.pop(0)(RuntimeError("no service"))  # an error releases the writer too
+        self.assertFalse(control.writing)
+
+    def test_row_visibility_and_dividers(self):
+        w = self.w
+        od = {"current": 1, "min": None, "max": None, "default": None, "choices": [0, 1]}
+        w.status = {**TestHeldSelection.STATUS, "attrs": {}}
+        with patch.object(A, "run_async", screen_job_inline), patch.object(A.screen, "internal", lambda: None), \
+                patch.object(A.QTimer, "singleShot", lambda ms, fn: None):
+            w._build_screen_buttons()
+        w.render()
+        self.assertTrue(w.screen_brightness_row.isHidden())
+        self.assertTrue(w.screen_card.isHidden())
+        w.status["backlight"] = {"name": "nvidia_wmi_ec_backlight", "brightness": 40, "max": 100, "percent": 40}
+        w.render()
+        self.assertFalse(w.screen_card.isHidden())
+        self.assertFalse(w.screen_brightness_row.isHidden())
+        self.assertTrue(w.screen_div.isHidden())
+        self.assertTrue(w.screen_brightness_div.isHidden())  # alone in the card
+        self.assertEqual(w.screen_brightness.value(), 40)
+        w.status["attrs"]["panel_overdrive"] = od
+        w.render()
+        self.assertFalse(w.screen_brightness_div.isHidden())
+        self.assertTrue(w.screen_div.isHidden())
+        info = {"name": "eDP-1", "current": 240, "rates": {60: 1, 240: 2}}
+        with patch.object(A, "run_async", screen_job_inline), patch.object(A.screen, "internal", lambda: info):
+            w._build_screen_buttons()
+        self.assertFalse(w.screen_div.isHidden())
+        self.assertFalse(w.screen_brightness_div.isHidden())
+        del w.status["attrs"]["panel_overdrive"]
+        w.render()
+        self.assertFalse(w.screen_div.isHidden())              # rate, then brightness: one line
+        self.assertTrue(w.screen_brightness_div.isHidden())
+        self.assertIsNot(w.screen_brightness_row, w.brightness_row)   # the keyboard row keeps its name
+
+    def test_powerdevil_answer_shows_the_row(self):
+        w = self.w
+        w.status = {**TestHeldSelection.STATUS, "attrs": {}}
+        control = w.screen_brightness_control
+        deadline = time.monotonic() + 2
+        while control.reading and time.monotonic() < deadline:   # the read started with the window
+            qa.processEvents()
+            time.sleep(0.01)
+        self.assertFalse(control.available)
+        with patch.object(BR, "run_async", lambda fn, cb: cb(fn())), \
+                patch.object(BR, "read", return_value=(2500, 1, 10000)):
+            control.refresh(force=True, done=w._screen_brightness_read)
+        self.assertTrue(control.available)
+        self.assertFalse(w.screen_brightness_row.isHidden())
+        self.assertEqual(w.screen_brightness.value(), 25)
+
+
+class _MouseEv:
+    """A mouse event with a position and, optionally, the keyboard modifiers."""
+
+    def __init__(self, p, shift=False):
+        self.p, self.shift = p, shift
+
+    def position(self):
+        return self.p
+
+    def modifiers(self):
+        return Qt.ShiftModifier if self.shift else Qt.NoModifier
+
+
+class TestCurveGroupDrag(CardwireIsolation):
+    """Item 17: Shift drags the whole curve; the spacing stays and the group stops at the edges."""
+
+    def setUp(self):
+        super().setUp()
+        self.F = sys.modules[A.FansWindow.__module__]
+        self.ed = self.F.CurveEditor("CPU", "cpu")
+        self.ed.resize(600, 300)
+        self.curve = [30, 40, 50, 60, 70, 80, 90, 100, 10, 20, 30, 40, 50, 60, 70, 80]
+        self.ed.set_curve(list(self.curve))
+
+    def drag(self, dx, dy, shift=True, point=3, release=True):
+        from PySide6.QtCore import QPointF
+        at = self.ed._pt(point)
+        self.ed.mousePressEvent(_MouseEv(at, shift))
+        self.ed.mouseMoveEvent(_MouseEv(QPointF(at.x() + dx, at.y() + dy), shift))
+        if release:
+            self.ed.mouseReleaseEvent(None)
+
+    def px(self, deg=0, pct=0):
+        a = self.ed._area()
+        return deg / (self.F.T_MAX - self.F.T_MIN) * a.width(), -pct / 100 * a.height()
+
+    def test_shift_moves_every_point_by_the_same_amount(self):
+        dx, dy = self.px(5, 10)
+        self.drag(dx, dy)
+        temps, speeds = self.ed.curve[:8], self.ed.curve[8:]
+        self.assertEqual(temps, [t + 5 for t in self.curve[:8]])
+        self.assertEqual(speeds, [s + 10 for s in self.curve[8:]])
+        self.assertEqual(self.ed.curve, self.F.fix_curve(self.ed.curve))
+        for j in range(8):
+            self.assertGreaterEqual(speeds[j], self.F.point_floor(j, temps[j]))
+
+    def test_speeds_are_capped_at_100(self):
+        dx, dy = self.px(0, 40)
+        self.drag(dx, dy)
+        self.assertEqual(self.ed.curve[8:], [50, 60, 70, 80, 90, 100, 100, 100])
+
+    def test_the_group_stops_at_both_edges_with_its_spacing(self):
+        self.drag(*self.px(-200, 0))
+        self.assertEqual(self.ed.curve[:8], [20, 30, 40, 50, 60, 70, 80, 90])
+        self.ed.set_curve(list(self.curve))
+        self.drag(*self.px(200, 0))
+        self.assertEqual(self.ed.curve[:8], [40, 50, 60, 70, 80, 90, 100, 110])
+
+    def test_lowering_speeds_stops_at_the_safety_floor(self):
+        self.drag(*self.px(0, -100))
+        for j, (t, s) in enumerate(zip(self.ed.curve[:8], self.ed.curve[8:])):
+            self.assertEqual(s, max(0, self.F.point_floor(j, t)), j)
+        self.assertGreaterEqual(self.ed.curve[15], self.F.point_floor(7, 100))
+
+    def test_a_curve_already_outside_the_chart_does_not_jump(self):
+        low = [10, 20, 30, 40, 50, 60, 70, 110, 10, 20, 30, 40, 50, 60, 70, 100]
+        self.ed.set_curve(list(low))
+        self.drag(0, 0, point=1, release=False)
+        self.assertEqual(self.ed.curve, low)
+        self.ed.mouseReleaseEvent(None)
+
+    def test_without_shift_only_one_point_moves(self):
+        dx, dy = self.px(3, 0)
+        self.drag(dx, dy, shift=False)
+        self.assertEqual(self.ed.curve[:8], [30, 40, 50, 63, 70, 80, 90, 100])
+
+    def test_shift_pressed_mid_drag_does_not_jump(self):
+        from PySide6.QtCore import QPointF
+        at = self.ed._pt(3)
+        self.ed.mousePressEvent(_MouseEv(at))
+        dx, _dy = self.px(4, 0)
+        self.ed.mouseMoveEvent(_MouseEv(QPointF(at.x() + dx, at.y())))         # one point, no Shift
+        before = list(self.ed.curve)
+        self.ed.mouseMoveEvent(_MouseEv(QPointF(at.x() + dx, at.y()), True))   # Shift now: nothing moves yet
+        self.assertEqual(self.ed.curve, before)
+        dx2, _dy = self.px(6, 0)
+        self.ed.mouseMoveEvent(_MouseEv(QPointF(at.x() + dx2, at.y()), True))
+        self.assertEqual(self.ed.curve[:8], [t + 2 for t in before[:8]])
+        self.ed.mouseMoveEvent(_MouseEv(QPointF(at.x() + dx2, at.y())))        # released: still no jump
+        self.assertEqual(self.ed.curve[:8], [t + 2 for t in before[:8]])
+        self.ed.mouseReleaseEvent(None)
+
+    def test_release_emits_changed_once(self):
+        seen = []
+        self.ed.changed.connect(lambda: seen.append(1))
+        self.drag(*self.px(5, 5))
+        self.assertEqual(seen, [1])
+        self.assertEqual(self.ed.curve, self.F.fix_curve(self.ed.curve))
+
+    def test_the_hint_is_shown_under_the_curves(self):
+        w = A.MainWindow()
+        w.busy = True
+        w.status = {"mode": 0, "fan_curves": ["cpu"], "attrs": {},
+                    "modes": [{"id": 0, "name": "Dengeli", "base": 0, "builtin": True}]}
+        with patch.object(self.F, "run_async"):
+            f = A.FansWindow(w)
+        texts = [lb.text() for lb in f.findChildren(A.QLabel)]
+        self.assertIn("Tüm noktaları birlikte sürüklemek için Shift tuşunu basılı tutun", texts)
+        w.status["fan_curves"] = []
+        with patch.object(self.F, "run_async"):
+            f = A.FansWindow(w)
+        self.assertNotIn("Tüm noktaları birlikte sürüklemek için Shift tuşunu basılı tutun",
+                         [lb.text() for lb in f.findChildren(A.QLabel)])
+        w.quitting = True
+        w.tray.hide()
+
+
+class TestFanResponsePanel(CardwireIsolation):
+    """Item 18: the opt-in switch and the two levels under the fan curves."""
+
+    def setUp(self):
+        super().setUp()
+        self.F = sys.modules[A.FansWindow.__module__]
+        self.w = A.MainWindow()
+        self.w.busy = True
+        self.w.status = {"mode": 0, "fan_curves": ["cpu"], "attrs": {},
+                         "modes": [{"id": 0, "name": "Dengeli", "base": 0, "builtin": True}],
+                         "fan_response": {"enabled": True, "supported": True, "default_up": 2,
+                                          "default_down": 3, "up": None, "down": None}}
+
+    def tearDown(self):
+        self.w.quitting = True
+        self.w.tray.hide()
+
+    def page(self, entry=None):
+        with patch.object(self.F, "run_async"):
+            f = A.FansWindow(self.w)
+            f._show_entry({"mode": {"fans_apply": False, "power_apply": False, "ppt": {}, "nv": {},
+                                    **(entry or {})}})
+        return f
+
+    def apply_data(self, f):
+        sent = []
+        with patch.object(self.w, "call", lambda cmd, **kw: sent.append((cmd, kw)) or {}), \
+                patch.object(self.w, "refresh"), \
+                patch.object(self.F, "run_async", lambda fn, cb: cb(fn())):
+            f._apply()
+        return next(kw["data"] for cmd, kw in sent if cmd == "update_mode")
+
+    def test_levels_shown_only_when_supported(self):
+        f = self.page()
+        self.assertTrue(f.fan_resp_switch.isChecked())
+        self.assertFalse(f.hyst_up.isHidden())
+        self.assertFalse(f.hyst_down.isHidden())
+        self.assertEqual(f.hyst_up.value.text(), "Düşük")
+        self.assertEqual(f.hyst_down.value.text(), "Orta")
+        self.w.status["fan_response"] = {"enabled": False, "supported": False}
+        f = self.page()
+        self.assertFalse(f.fan_resp_switch.isChecked())
+        self.assertTrue(f.hyst_up.isHidden())
+        self.assertNotIn("hyst_up", self.apply_data(f))
+        del self.w.status["fan_response"]
+        f = self.page()
+        self.assertIsNone(f.fan_resp_switch)
+        self.assertIsNone(f.hyst_up)
+        self.assertNotIn("hyst_up", self.apply_data(f))
+
+    def test_mode_info_sits_on_the_levels_and_the_switch_says_it_is_global(self):
+        """The levels belong to the mode; the switch itself is one setting for every mode, and its own info says
+        so (with what On and Off do), so it does not borrow the levels' "whole mode" text."""
+        f = self.page()
+        self.assertIsNotNone(f.hyst_up.info)
+        self.assertIsNotNone(f.hyst_down.info)
+        switch_row = f.fan_resp_switch.parentWidget()
+        infos = [w for w in switch_row.findChildren(QWidget) if w.objectName() == "info"]
+        self.assertEqual(len(infos), 1)
+        self.assertIn(i18n._(
+            "On: you set how fast the fans speed up and slow down with the sliders below. Off: the laptop's own "
+            "setting is used. Takes effect at once, in every mode."), infos[0].toolTip())
+
+    def test_moving_a_level_marks_unsaved_without_sending(self):
+        f = self.page()
+        sent = []
+        with patch.object(self.w, "call", lambda cmd, **kw: sent.append(cmd) or {}):
+            f.hyst_up.slider.setValue(5)
+        self.assertEqual(sent, [])
+        self.assertTrue(f.unsaved)
+        self.assertEqual(f.hyst_up.value.text(), "Çok yüksek")
+
+    def test_apply_sends_levels_and_none_for_the_firmware_value(self):
+        f = self.page()
+        f.hyst_up.slider.setValue(5)
+        data = self.apply_data(f)
+        self.assertEqual((data["hyst_up"], data["hyst_down"]), (5, None))
+
+    def test_saved_levels_are_loaded(self):
+        f = self.page({"hyst_up": 4, "hyst_down": 1})
+        self.assertEqual((f.hyst_up.slider.value(), f.hyst_down.slider.value()), (4, 1))
+        self.assertFalse(f.unsaved)
+
+    def test_switch_asks_the_service_and_reverts_on_refusal(self):
+        self.w.status["fan_response"] = {"enabled": False, "supported": False}
+        f = self.page()
+        calls = []
+
+        def refuse(cmd, **kw):
+            calls.append((cmd, kw))
+            raise A.DaemonError("Fan response is not available on this device")
+        with patch.object(self.w, "call", refuse), \
+                patch.object(self.F, "run_async", lambda fn, cb: cb(self._run(fn))):
+            f.fan_resp_switch.setChecked(True)
+        self.assertEqual(calls, [("set_fan_response", {"on": True})])
+        self.assertFalse(f.fan_resp_switch.isChecked())
+        self.assertIn("Fan tepkisi", f.result.text())
+        on = {"enabled": True, "supported": True, "default_up": 2, "default_down": 3, "up": None, "down": None}
+        with patch.object(self.w, "call", lambda cmd, **kw: {"fan_response": on}), \
+                patch.object(self.F, "run_async", lambda fn, cb: cb(fn())):
+            f.fan_resp_switch.setChecked(True)
+        self.assertTrue(f.fan_resp_switch.isChecked())
+        self.assertFalse(f.hyst_up.isHidden())
+        self.assertEqual(f.hyst_down.slider.value(), 3)
+
+    @staticmethod
+    def _run(fn):
+        try:
+            return fn()
+        except Exception as e:  # what run_async hands to the callback
+            return e
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- System information, Diagnostics, Updates and files ----------------------------------------
+
+import json  # noqa: E402
+
+from boreas.gui import diagnostics as GD  # noqa: E402
+from boreas.gui import sysinfo as GS  # noqa: E402
+from boreas.gui import updates as GU  # noqa: E402
+
+SECTIONS = [{"id": "system", "title": "System", "rows": [("Model", "ROG Strix G713PV_G713PV"),
+                                                         ("Kernel", "6.18.67-1-cachyos-lts")]},
+            {"id": "cpu", "title": "Processor", "rows": [("Cores", "12")]},
+            {"id": "memory", "title": "Memory", "rows": []},
+            {"id": "boreas", "title": "Boreas", "rows": [("Boreas version", A.__version__)]}]
+
+
+def sync(fn, cb=None):
+    """run_async without a thread: the tests see the result at once."""
+    try:
+        result = fn()
+    except Exception as e:  # noqa: BLE001  (run_async hands exceptions to the callback too)
+        result = e
+    if cb:
+        cb(result)
+
+
+class InfoWindowBase(CardwireIsolation):
+    def setUp(self):
+        super().setUp()
+        for target in (A, GS, GD, GU):
+            p = patch.object(target, "run_async", sync)
+            p.start()
+            self.addCleanup(p.stop)
+        with patch.object(A, "QSettings", lambda *args: FakeSettings()), \
+                patch.object(A.QTimer, "singleShot", lambda *args: None), \
+                patch.object(A, "run_async", lambda *a, **k: None):
+            self.w = A.MainWindow()
+        self.w.timer.stop()
+        self.w.update_timer.stop()
+        self.w.busy = False
+        self.w.status = {**TestHeldSelection.STATUS, "version": A.__version__}
+        self.w.status_error = ""
+
+    def tearDown(self):
+        for name in ("system_info_window", "updates_window", "diagnostics_window", "settings_window"):
+            window = getattr(self.w, name)
+            if window is not None:
+                window.close()
+        self.w.quitting = True
+        self.w.tray.hide()
+        self.w.close()
+
+
+class TestSystemInfoWindow(InfoWindowBase):
+    def test_cards_copy_and_diagnostics(self):
+        # patched before the window is built: the button keeps the slot it was wired to
+        diag_patch = patch.object(self.w, "open_diagnostics")
+        diag = diag_patch.start()
+        self.addCleanup(diag_patch.stop)
+        with patch.object(GS.sysinfo, "collect", return_value=SECTIONS) as collect:
+            self.w.open_system_info()
+        si = self.w.system_info_window
+        collect.assert_called_once()
+        self.assertEqual(collect.call_args.args[0]["version"], A.__version__)
+        self.assertEqual(set(si.cards), {"system", "cpu", "boreas"})   # an empty section has no card
+        self.assertEqual(si.windowTitle(), "Sistem bilgisi")
+        texts = [label.text() for label in si.cards["system"].findChildren(A.QLabel)]
+        self.assertIn("Sistem", texts)
+        self.assertIn("Çekirdek", texts)
+        self.assertIn("6.18.67-1-cachyos-lts", texts)
+        si.copy()
+        self.assertEqual(qa.clipboard().text(), GS.sysinfo.to_text(SECTIONS))
+        self.assertIn("Kernel: 6.18.67-1-cachyos-lts", qa.clipboard().text())   # English in every language
+        self.assertEqual(si.copy_button.text(), "Kopyalandı")
+        diag.assert_not_called()
+        si.diagnostics_button.click()
+        diag.assert_called_once()
+
+    def test_row_values_are_translated_but_the_copy_stays_english(self):
+        sections = [{"id": "boreas", "title": "Boreas", "rows": [
+            ("Installed as", "package (pacman)"), ("Keyboard lighting", "not found"),
+            ("asus-armoury", "12 attributes"), ("CPU temperature module", "loaded")]},
+            {"id": "battery", "title": "Battery", "rows": [
+                ("Charge", "80% (Charging)"), ("Health", "91% (60.1 / 66.0 Wh, 312 cycles)")]},
+            {"id": "network", "title": "Network", "rows": [("wlan0", "Wi-Fi · iwlwifi · up")]},
+            {"id": "graphics", "title": "Graphics", "rows": [("Power", "suspended")]},
+            {"id": "storage", "title": "Storage", "rows": [("sda", "Kingston · 64 GB · SSD, removable")]}]
+        with patch.object(GS.sysinfo, "collect", return_value=sections):
+            self.w.open_system_info()
+        si = self.w.system_info_window
+        texts = [label.text() for card in si.cards.values() for label in card.findChildren(A.QLabel)]
+        for want in ("paket (pacman)", "bulunamadı", "12 öznitelik", "yüklü", "80% (şarj oluyor)",
+                     "91% (60.1 / 66.0 Wh, 312 döngü)", "Wi-Fi · iwlwifi · up", "uykuda",
+                     "Kingston · 64 GB · SSD, çıkarılabilir"):
+            self.assertIn(want, texts)
+        si.copy()
+        self.assertIn("Keyboard lighting: not found", qa.clipboard().text())
+        self.assertIn("Installed as: package (pacman)", qa.clipboard().text())
+
+    def test_a_stale_status_is_not_used_when_the_service_is_gone(self):
+        self.w.status_error = "Could not connect to boreasd"
+        with patch.object(GS.sysinfo, "collect", return_value=SECTIONS) as collect:
+            self.w.open_system_info()
+        self.assertIsNone(collect.call_args.args[0])
+
+    def test_refresh_keeps_the_window_as_tall_as_its_cards(self):
+        """Refresh rebuilt the cards inside the shown window and measured them before Qt showed them, so the
+        window shrank to its minimum height with one card left in view."""
+        sections = SECTIONS + [{"id": f"extra{i}", "title": "Network", "rows": [("wlan0", "Wi-Fi · up")] * 3}
+                               for i in range(4)]
+        with patch.object(GS.sysinfo, "collect", return_value=sections):
+            self.w.open_system_info()
+            si = self.w.system_info_window
+            qa.processEvents()
+            first = si.height()
+            si.refresh_button.click()
+        self.assertGreater(first, A.uv(320))
+        self.assertEqual(si.height(), first)
+
+    def test_a_newer_read_wins(self):
+        jobs = []
+        with patch.object(GS, "run_async", lambda fn, cb: jobs.append(cb)):
+            self.w.open_system_info()
+            self.w.system_info_window.refresh()
+        jobs[0](SECTIONS[:1])                 # the older answer comes late: dropped
+        self.assertEqual(self.w.system_info_window.cards, {})
+        jobs[1](SECTIONS)
+        self.assertIn("cpu", self.w.system_info_window.cards)
+
+
+class TestSettingsAboutRow(InfoWindowBase):
+    def test_buttons_open_the_windows_and_the_window_fits(self):
+        self.w.open_settings()
+        sw = self.w.settings_window
+        self.assertEqual(sw.system_info_button.text(), "Sistem bilgisi…")
+        self.assertEqual(sw.updates_button.text(), "Güncellemeler ve dosyalar…")
+        self.assertFalse(sw.about_card.isHidden())
+        # the About row is the last card of the Appearance tab
+        self.assertIn("appearance", sw.visible_pages())
+        scroll, content = sw.pages["appearance"]
+        self.assertTrue(scroll.isAncestorOf(sw.about_card))
+        self.assertEqual(content.layout().indexOf(sw.about_card), content.layout().indexOf(sw.interface_card) + 1)
+        screen = sw.screen().availableGeometry()
+        # as tall as the tallest tab, never more than 90 % of the screen's height (the rest scrolls)
+        self.assertLessEqual(sw.height(), max(A.uv(320), int(screen.height() * 0.9)))
+        self.assertLessEqual(sw.height(), screen.height())
+        self.assertLessEqual(sw.width(), screen.width())
+        sw.show_page("appearance")
+        qa.processEvents()
+        self.assertTrue(sw.about_card.isVisible())
+        with patch.object(GS.sysinfo, "collect", return_value=SECTIONS):
+            sw.system_info_button.click()
+        self.assertTrue(self.w.system_info_window.isVisible())
+        with patch.object(GU.firmware, "fetch_bios", return_value=[]), \
+                patch.object(GU.sysfiles, "check", return_value=[]):
+            sw.updates_button.click()
+        self.assertTrue(self.w.updates_window.isVisible())
+
+
+class TestDiagnosticsDialog(InfoWindowBase):
+    def open(self, reply):
+        def call(cmd, **kw):
+            self.calls.append((cmd, kw))
+            if isinstance(reply, Exception):
+                raise reply
+            return {"text": reply}
+        self.calls = []
+        with patch.object(self.w, "call", call):
+            self.w.open_diagnostics()
+        return self.w.diagnostics_window
+
+    def test_shows_scrubbed_text_and_copies(self):
+        home = os.path.expanduser("~")
+        dlg = self.open(f"== Boreas ==\nconfig {home}/.config/boreas\n")
+        self.assertEqual(self.calls, [("diagnostics", {"timeout": 40})])
+        shown = dlg.view.toPlainText()
+        self.assertIn("config ~/.config/boreas", shown)
+        self.assertNotIn(home, shown)
+        dlg.copy()
+        self.assertEqual(qa.clipboard().text(), shown)
+        self.assertTrue(dlg.message.isHidden())
+
+    def test_report_opens_a_short_prefilled_form(self):
+        import getpass
+        dlg = self.open("== Boreas ==\n" + "z" * 100_000)
+        with patch.object(GD.QDesktopServices, "openUrl") as open_url:
+            dlg.report()
+        url = open_url.call_args.args[0].toString()
+        self.assertTrue(url.startswith("https://github.com/Yusuf-Yonturk/boreas/issues/new?template=bug_report.yml"))
+        self.assertLess(len(url), 2000)
+        self.assertIn("&version=", url)
+        user = getpass.getuser()
+        if len(user) > 3:
+            self.assertNotIn(user, url)
+        self.assertLessEqual(len(qa.clipboard().text()), GD.diagnostics.ISSUE_LIMIT)
+        self.assertIn("Tanılama kutusuna", dlg.message.text())
+
+    def test_service_down_shows_the_local_part(self):
+        dlg = self.open(A.DaemonError("down"))
+        self.assertIn("(service not running", dlg.view.toPlainText())
+        self.assertEqual(dlg.message.text(), "Servis çalışmıyor: yalnızca sistem bölümü gösteriliyor.")
+
+    def test_an_older_running_service_is_not_called_down(self):
+        dlg = self.open(A.DaemonError("Unknown command: diagnostics"))
+        self.assertIn("(the running service is older", dlg.view.toPlainText())
+        self.assertNotIn("(service not running", dlg.view.toPlainText())
+        self.assertEqual(dlg.message.text(), "Yeni sürümü kullanmak için servisi yeniden başlatın")
+        self.assertTrue(dlg.copy_button.isEnabled())
+
+    def test_local_part_ignores_a_stale_status(self):
+        self.w.status_error = "Could not connect to boreasd"
+        with patch.object(GD.diagnostics, "build_local", return_value="local\n") as local:
+            self.open(A.DaemonError("down"))
+        self.assertIsNone(local.call_args.args[0])
+
+    def test_save_writes_a_private_file(self):
+        dlg = self.open("secret text\n")
+        folder = tempfile.mkdtemp(prefix="boreas-diag-")
+        path = os.path.join(folder, "out.txt")
+        with open(path, "w") as f:
+            f.write("old")
+        os.chmod(path, 0o644)
+        with patch.object(GD.QFileDialog, "getSaveFileName", return_value=(path, "")):
+            dlg.save()
+        with open(path) as f:
+            self.assertEqual(f.read(), "secret text\n")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertIn(path, dlg.message.text())
+        with patch.object(GD.QFileDialog, "getSaveFileName", return_value=(folder + "/no/such/x", "")):
+            dlg.save()
+        self.assertIn("Dosya kaydedilemedi", dlg.message.text())
+
+
+BIOS_ENTRIES = [
+    {"group": "BIOS", "firmware": False, "windows": False, "title": "BIOS for ASUS EZ Flash Utility",
+     "version": "337", "build": 337, "date": "2026/01/01", "size": "12 MB",
+     "url": "https://dlcdnets.asus.com/x/G713PVAS337.zip", "sha256": "b" * 64, "notes": "<b>bold</b>", "latest": True},
+    {"group": "BIOS", "firmware": False, "windows": False, "title": "BIOS for ASUS EZ Flash Utility",
+     "version": "336", "build": 336, "date": "2025/10/07", "size": "12 MB",
+     "url": "https://dlcdnets.asus.com/x/G713PVAS336.zip", "sha256": "", "notes": "", "latest": False},
+    {"group": "BIOS Update(Windows)", "firmware": False, "windows": True, "title": "BIOS Update for Windows",
+     "version": "337", "build": 337, "date": "2026/01/01", "size": "12 MB",
+     "url": "https://dlcdnets.asus.com/x/u.exe", "sha256": "", "notes": "", "latest": True}]
+
+
+class TestUpdatesWindow(InfoWindowBase):
+    def setUp(self):
+        super().setUp()
+        for obj, name, value in ((GU.firmware, "identity", lambda: ("G713PV", 336)),
+                                 (GU.firmware, "is_rog", lambda product=None: True),
+                                 (GU.update, "packaged", lambda: None)):
+            p = patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.files = [{"id": "program", "label": "Program files", "path": "/usr/lib/boreas/boreas", "state": "ok",
+                       "detail": A.__version__}]
+        p = patch.object(GU.sysfiles, "check", side_effect=lambda status: self.files)
+        self.check = p.start()
+        self.addCleanup(p.stop)
+
+    def test_nothing_is_fetched_before_the_window_opens(self):
+        with patch.object(GU.firmware, "fetch_bios") as fetch:
+            uw = GU.UpdatesWindow(self.w)
+            fetch.assert_not_called()
+            self.check.assert_not_called()
+            uw.close()
+
+    def test_bios_rows_states_and_download(self):
+        with patch.object(GU.firmware, "fetch_bios", return_value=BIOS_ENTRIES) as fetch:
+            self.w.open_updates()
+        fetch.assert_called_once_with("G713PV", True)
+        uw = self.w.updates_window
+        rows = uw.findChildren(A.QWidget, "biosrow")
+        self.assertEqual([r.property("state") for r in rows], ["update", "ok"])  # no Windows installer
+        dots = [d.property("state") for d in uw.findChildren(A.QLabel, "dot")]
+        self.assertIn("update", dots)
+        self.assertEqual(uw.bios_identity.text(), "G713PV · Kurulu sürüm 336")
+        self.assertIn("Denetlendi", uw.bios_checked.text())
+        self.assertEqual(rows[0].toolTip(), "<p>&lt;b&gt;bold&lt;/b&gt;</p>")
+        download = [b for b in rows[0].findChildren(A.QPushButton) if b.text() == "İndir"][0]
+        with patch.object(GU.QDesktopServices, "openUrl") as open_url:
+            download.click()
+        self.assertEqual(open_url.call_args.args[0].toString(), "https://dlcdnets.asus.com/x/G713PVAS337.zip")
+        checksum = [b for b in rows[0].findChildren(A.QPushButton) if b.text() == "Sağlama toplamını kopyala"][0]
+        checksum.click()
+        self.assertEqual(qa.clipboard().text(), "b" * 64)
+        self.assertTrue(self.w.settings.value(GU.CACHE_KEY))
+        # the newest build of the group is marked, the older one is not
+        self.assertEqual([r.property("latest") for r in rows], [True, False])
+        first = [label.text() for label in rows[0].findChildren(A.QLabel)]
+        second = [label.text() for label in rows[1].findChildren(A.QLabel)]
+        self.assertTrue(any(t.startswith("En yeni · ") for t in first))
+        self.assertFalse(any("En yeni" in t for t in second))
+        # the legend names the three dot colors
+        legend = [label.text() for label in uw.bios_legend.findChildren(A.QLabel)]
+        for want in ("Güncel", "Güncelleme var", "Denetlenemiyor"):
+            self.assertIn(want, legend)
+        self.assertEqual(len(uw.bios_legend.findChildren(A.QLabel, "dot")), 3)
+
+    def test_cache_and_offline(self):
+        self.w.settings.setValue(GU.CACHE_KEY, json.dumps({"model": "G713PV", "fetched_at": time.time() - 60,
+                                                             "entries": BIOS_ENTRIES[:1]}))
+        with patch.object(GU.firmware, "fetch_bios") as fetch:
+            self.w.open_updates()
+        fetch.assert_not_called()
+        uw = self.w.updates_window
+        self.assertEqual(len(uw.findChildren(A.QWidget, "biosrow")), 1)
+        with patch.object(GU.firmware, "fetch_bios", side_effect=OSError("offline")):
+            uw.fetch_bios()
+        self.assertEqual(uw.bios_state.text(), "ASUS'a ulaşılamadı: offline")
+        self.assertTrue(uw.bios_refresh.isEnabled())
+        self.w.settings.setValue(GU.CACHE_KEY, json.dumps({"model": "G713PV", "fetched_at": time.time() - 90000,
+                                                             "entries": []}))
+        with patch.object(GU.firmware, "fetch_bios", return_value=[]) as fetch:
+            uw.open_bios()
+        fetch.assert_called_once()
+        self.assertEqual(uw.bios_state.text(), "Bu model için BIOS listesi bulunamadı.")
+
+    def test_system_files_card(self):
+        with patch.object(GU.firmware, "fetch_bios", return_value=[]):
+            self.w.open_updates()
+        uw = self.w.updates_window
+        self.assertFalse(uw.files_toggle.isChecked())
+        self.assertTrue(uw.files_body.isHidden())
+        self.assertEqual(uw.files_summary.text(), "Tüm dosyalar yerinde.")
+        self.files = [{"id": "commands", "label": "Commands", "path": "/usr/bin", "state": "missing",
+                       "detail": "boreasd"},
+                      {"id": "handover", "label": "Hand-over of the laptop controls", "path": "", "state": "warning",
+                       "detail": "Enable Boreas"},
+                      {"id": "kind", "label": "Installed by a package: {owner}", "path": "pacman", "state": "info",
+                       "detail": ""}]
+        with patch.object(self.w, "offer_setup") as offer:  # the rows are built by this recheck
+            uw.recheck.click()
+        self.assertEqual(self.check.call_count, 2)
+        self.assertTrue(uw.files_toggle.isChecked())
+        self.assertFalse(uw.files_body.isHidden())
+        self.assertTrue(uw.files_toggle.property("problem"))
+        self.assertIn(GU.RED, uw.files_toggle.styleSheet())
+        texts = [label.text() for label in uw.files_body.findChildren(A.QLabel)]
+        self.assertIn("Paketle kurulmuş: pacman", texts)
+        enable = [b for b in uw.files_body.findChildren(A.QPushButton) if b.text() == "Boreas'ı etkinleştir"]
+        self.assertEqual(len(enable), 1)
+        offer.assert_not_called()
+        enable[0].click()
+        offer.assert_called_once()
+
+    def test_beta_switch(self):
+        with patch.object(GU.firmware, "fetch_bios", return_value=[]):
+            self.w.open_updates()
+        uw = self.w.updates_window
+        self.assertFalse(uw.beta_line.isHidden())
+        self.assertFalse(uw.beta.isChecked())
+        with patch.object(self.w, "check_updates") as check:
+            uw.beta.click()
+        check.assert_called_once()
+        self.assertEqual(self.w.settings.value("update_channel"), "beta")
+        self.assertEqual(self.w._update_channel(), "beta")
+        with patch.object(GU.update, "packaged", lambda: "pacman"), patch.object(A.update, "packaged", lambda: "pacman"):
+            uw.render_channel()
+            self.assertTrue(uw.beta_line.isHidden())
+            self.assertEqual(uw.packaged_text.text(), "Paket yöneticiniz (pacman) tarafından güncellenir.")
+            self.assertEqual(self.w._update_channel(), "stable")
+
+
+class TestUpdateChannel(InfoWindowBase):
+    def setUp(self):
+        super().setUp()
+        os.environ.pop("BOREAS_NO_UPDATE_CHECK", None)
+        self.addCleanup(os.environ.__setitem__, "BOREAS_NO_UPDATE_CHECK", "1")
+        p = patch.object(A.update, "packaged", lambda: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_stored_values_are_sanitized(self):
+        for stored, want in (("beta", "beta"), ("nightly", "stable"), (None, "stable"), (1, "stable")):
+            self.w.settings.values["update_channel"] = stored
+            self.assertEqual(self.w._update_channel(), want)
+
+    def test_beta_offer_and_dismiss(self):
+        seen = []
+
+        def fetch(timeout=5.0, beta=False):
+            seen.append(beta)
+            return "9.9.9-beta.2" if beta else None
+        with patch.object(A.update, "fetch_latest", fetch):
+            self.w.check_updates()
+            self.assertEqual((seen, self.w.update_version), ([False], ""))
+            self.w.set_update_channel("beta")
+            self.assertEqual(seen[-1], True)
+            self.assertEqual(self.w.update_version, "9.9.9-beta.2")
+            self.assertIn("Boreas 9.9.9-beta.2 (beta) çıktı.", self.w.update_info.text())
+            with patch.object(A.QDesktopServices, "openUrl") as open_url:
+                self.w._notice_link("notes")
+            self.assertEqual(open_url.call_args.args[0].toString(),
+                             "https://github.com/Yusuf-Yonturk/boreas/releases/tag/v9.9.9-beta.2")
+            self.w._notice_link("hide")
+            self.assertEqual(self.w.settings.values["update_dismissed"], "9.9.9-beta.2")
+            self.w.check_updates()
+            self.assertEqual(self.w.update_version, "")
+            self.w.update_version = "9.9.9-beta.2"
+            self.w.set_update_channel("stable")
+            self.assertEqual(self.w.update_version, "")
+
+    def test_a_late_beta_answer_after_beta_was_turned_off_is_dropped(self):
+        jobs = []
+
+        def fetch(timeout=5.0, beta=False):
+            return "9.9.9-beta.2" if beta else None
+        with patch.object(A.update, "fetch_latest", fetch), \
+                patch.object(A, "run_async", lambda fn, cb: jobs.append((fn, cb))):
+            self.w.set_update_channel("beta")
+            self.w.set_update_channel("stable")
+        beta_fn, beta_cb = jobs[0]
+        stable_fn, stable_cb = jobs[1]
+        stable_cb(stable_fn())
+        beta_cb(beta_fn())                   # the beta answer comes last
+        self.assertEqual(self.w._update_channel(), "stable")
+        self.assertEqual(self.w.update_version, "")
+
+    def test_an_older_check_does_not_overwrite_a_newer_one(self):
+        jobs = []
+        with patch.object(A, "run_async", lambda fn, cb: jobs.append(cb)):
+            self.w.check_updates()
+            self.w.check_updates()
+        jobs[1]("9.9.9")
+        jobs[0]("9.9.10")                    # the older check answers late: dropped
+        self.assertEqual(self.w.update_version, "9.9.9")

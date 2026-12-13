@@ -167,6 +167,8 @@ rm -rf "$D/usr/lib/boreas/boreas"
 install -d "$D/usr/lib/boreas/boreas/gui"
 install -m644 "$SRC"/boreas/*.py "$D/usr/lib/boreas/boreas/"
 install -m644 "$SRC"/boreas/gui/*.py "$D/usr/lib/boreas/boreas/gui/"
+install -d "$D/usr/lib/boreas/boreas/locales"
+install -m644 "$SRC"/boreas/locales/*.py "$D/usr/lib/boreas/boreas/locales/"
 install -Dm755 "$SRC/data/bin/boreas" "$D/usr/bin/boreas"
 install -Dm755 "$SRC/data/bin/boreasd" "$D/usr/bin/boreasd"
 install -Dm755 "$SRC/data/bin/boreasctl" "$D/usr/bin/boreasctl"
@@ -281,30 +283,50 @@ fi
 
 # UI language: asked (Enter = English or the previous choice). Without asking: sudo BOREAS_LANG=tr ./install.sh
 CONF=/etc/xdg/boreas/boreas.conf
-CODES="en tr es fr pt ru de zh hi ja ar"
+# The languages come from boreas/i18n.py (also the ones in boreas/locales/), so the menu never falls behind.
+# -I with the source folder named explicitly; dont_write_bytecode: no root-owned __pycache__ in the source folder.
+boreas_lang() {
+    python3 -I -c 'import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); from boreas import i18n; i18n.install_cli(sys.argv[2])' \
+        "$SRC" "$1"
+}
+CODES=$(boreas_lang codes 2>/dev/null) || CODES=""
+if [ -z "$CODES" ]; then
+    echo "Warning: could not read the language list from $SRC/boreas; using English"
+    CODES=en
+fi
+# $1: a number from the menu or a language code in any case (de, zh_TW, zh-tw); prints the code or nothing
+pick_lang() {
+    # LC_ALL=C: under a Turkish locale tr(1) would not lower-case I
+    want=$(printf %s "$1" | LC_ALL=C tr 'A-Z-' 'a-z_')
+    n=0
+    for c in $CODES; do
+        n=$((n + 1))
+        if [ "$want" = "$n" ] || [ "$want" = "$(printf %s "$c" | LC_ALL=C tr 'A-Z' 'a-z')" ]; then
+            printf '%s\n' "$c"
+            return 0
+        fi
+    done
+}
 cur=$(sed -n 's/^language=//p' "$CONF" 2>/dev/null || true)
 lang="${BOREAS_LANG:-}"
 if [ -z "$lang" ] && [ -t 0 ]; then
     echo "Interface language:"
-    # two columns: Latin/Cyrillic on the left (fixed width), CJK/Devanagari on the right; Arabic alone at the bottom,
-    # kept left-to-right by the LRM (U+200E) at the start so the terminal does not reverse the line
-    cat <<'EOF'
-   1) English                6) Русский
-   2) Türkçe                 7) Deutsch
-   3) Español                8) 简体中文
-   4) Français               9) हिन्दी
-   5) Português (Brasil)    10) 日本語
-‎  11) العربية
-EOF
-    printf "Choose 1-11 [%s]: " "${cur:-en}"
+    # in columns as wide as the terminal allows; every line starts with a left-to-right mark (U+200E)
+    # so the terminal does not reverse a line that holds Arabic
+    boreas_lang menu 2>/dev/null || true
+    printf "Choose 1-%s or type a code [%s]: " "$(echo $CODES | wc -w)" "${cur:-en}"
     read -r ans || ans=""
-    case "$ans" in
-        ''|*[!0-9]*) lang="" ;;
-        *) lang=$(echo "$CODES" | cut -d' ' -f"$ans" 2>/dev/null || true) ;;
-    esac
+    lang=$(pick_lang "$ans")
+    # a choice that is not in the list keeps the previous language, like Enter
+    [ -z "$ans" ] || [ -n "$lang" ] || echo "Unknown choice '$ans'"
 fi
 lang="${lang:-${cur:-en}}"
-case " $CODES " in *" $lang "*) ;; *) echo "Unknown language '$lang', using English"; lang=en ;; esac
+picked=$(pick_lang "$lang")
+if [ -z "$picked" ]; then
+    echo "Unknown language '$lang', using English"
+    picked=en
+fi
+lang="$picked"
 install -d /etc/xdg/boreas
 printf '[General]\nlanguage=%s\n' "$lang" > "$CONF"
 # every user's GUI reads the language: a file kept from an older run under umask 077 is opened up too
@@ -332,10 +354,14 @@ elif ! python3 -I -c "import PySide6.QtSvg" 2>/dev/null; then
 fi
 [ -d /usr/lib/qt6/plugins/platforms ] && ! ls /usr/lib/qt6/plugins/platforms/*wayland* >/dev/null 2>&1 &&
     echo "Warning: qt6-wayland is recommended for a sharp UI on Wayland ($(pkg_hint qt6-wayland qt6-qtwayland))"
+# fl: the fontconfig language tag that needs a font beyond the usual Latin/Cyrillic/Greek set
 case "$lang" in
-    zh|ja) fl="$lang"; pkg=noto-fonts-cjk; fedora_pkg=google-noto-sans-cjk-fonts ;;
-    hi) fl="$lang"; pkg=noto-fonts; fedora_pkg=google-noto-sans-devanagari-fonts ;;
+    zh|ja|ko) fl="$lang"; pkg=noto-fonts-cjk; fedora_pkg=google-noto-sans-cjk-fonts ;;
+    zh_TW) fl=zh-tw; pkg=noto-fonts-cjk; fedora_pkg=google-noto-sans-cjk-fonts ;;
+    hi|ne) fl="$lang"; pkg=noto-fonts; fedora_pkg=google-noto-sans-devanagari-fonts ;;
     ar) fl="$lang"; pkg=noto-fonts; fedora_pkg=google-noto-sans-arabic-fonts ;;
+    th) fl="$lang"; pkg=noto-fonts; fedora_pkg=google-noto-sans-thai-fonts ;;
+    bn) fl="$lang"; pkg=noto-fonts; fedora_pkg=google-noto-sans-bengali-fonts ;;
     *) fl="" ;;
 esac
 if [ -n "$fl" ] && command -v fc-list >/dev/null && [ -z "$(fc-list :lang="$fl" 2>/dev/null | head -n1)" ]; then

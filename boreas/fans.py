@@ -10,6 +10,8 @@ when the profile changes, so it has to be written again after every mode change.
 from __future__ import annotations
 
 import math
+import os
+import re
 
 from . import hw
 
@@ -102,6 +104,28 @@ def read_curve(fan: str) -> list[int] | None:
     return temps + speeds
 
 
+def curve_points(curve: list[int]) -> list[int]:
+    """What write_curve puts in the kernel for a curve: 8 temperatures + 8 pwm values (0-255)."""
+    curve = fix_curve(curve)
+    return curve[:POINTS] + [pct_to_pwm(x) for x in curve[POINTS:]]
+
+
+def read_points(fan: str) -> list[int] | None:
+    """The kernel's points as they are (pwm not turned into percent), to compare with curve_points."""
+    d = curve_dir()
+    n = FANS[fan]
+    if not d:
+        return None
+    out = []
+    for kind in ("temp", "pwm"):
+        for i in range(1, POINTS + 1):
+            v = hw.read_int(f"{d}/pwm{n}_auto_point{i}_{kind}")
+            if v is None:
+                return None
+            out.append(v)
+    return out
+
+
 def factory_curve(fan: str) -> list[int] | None:
     """Reads the current profile's firmware curve from the kernel (resets it with enable=3)."""
     d = curve_dir()
@@ -136,3 +160,87 @@ def disable_curve(fan: str) -> None:
 def is_enabled(fan: str) -> bool:
     d = curve_dir()
     return bool(d) and hw.read_int(f"{d}/pwm{FANS[fan]}_enable") == 1
+
+
+# ---- fan response (hysteresis) --------------------------------------------------
+# How fast the firmware ramps the fans up and down is an undocumented ASUS WMI device with no
+# kernel attribute; it is only reachable through the asus-nb-wmi debugfs files (root only). The
+# service touches it only after the user turned the feature on (config "fan_response").
+WMI_DEBUGFS = "/sys/kernel/debug/asus-nb-wmi"
+HYST_DEVID = 0x00110034  # the only device id Boreas ever selects there
+HYST_MIN, HYST_MAX = 1, 5
+HYST_PRESENT = 0x10000   # DSTS presence bit
+_WMI_RESULT = re.compile(r"=\s*(0x[0-9a-fA-F]+|[0-9]+)\s*$")
+
+
+def _debugfs_write(name: str, value: str) -> None:
+    # No O_CREAT: a missing debugfs file is an error, never a new file.
+    fd = os.open(hw.p(f"{WMI_DEBUGFS}/{name}"), os.O_WRONLY | os.O_TRUNC)
+    try:
+        os.write(fd, f"{value}\n".encode())
+    finally:
+        os.close(fd)
+
+
+def _debugfs_read(name: str) -> str:
+    with open(hw.p(f"{WMI_DEBUGFS}/{name}")) as f:
+        return f.read().strip()
+
+
+def _wmi_result(text: str) -> int | None:
+    """The value after '=' in 'DSTS(0x110034) = 0x10302', or a bare number ('0x00110034' in dev_id);
+    the kernel prints zero as '0'."""
+    m = _WMI_RESULT.search(text or "")
+    if m:
+        return int(m.group(1), 0)
+    try:
+        return int((text or "").strip(), 0)
+    except ValueError:
+        return None
+
+
+def _wmi_select(devid: int) -> None:
+    if type(devid) is not int or devid != HYST_DEVID:
+        raise ValueError(f"WMI device not allowed: {devid!r}")
+    _debugfs_write("dev_id", f"0x{devid:08x}")
+
+
+def fan_hysteresis_supported_path() -> bool:
+    return hw.exists(WMI_DEBUGFS + "/dev_id")
+
+
+def fan_hysteresis_read() -> tuple[int, int] | None:
+    """(ramp up, ramp down) as the firmware holds them, 1..5 each; None when the device is absent,
+    debugfs is unavailable or the answer is not a sane value (then nothing is ever written)."""
+    if not fan_hysteresis_supported_path():
+        return None
+    try:
+        _wmi_select(HYST_DEVID)
+        raw = _wmi_result(_debugfs_read("dsts"))
+    except OSError:
+        return None
+    if raw is None or not raw & HYST_PRESENT:
+        return None
+    up, down = raw & 0xFF, (raw >> 8) & 0xFF
+    if not (HYST_MIN <= up <= HYST_MAX and HYST_MIN <= down <= HYST_MAX):
+        return None
+    return up, down
+
+
+def fan_hysteresis_write(up: int, down: int) -> int | None:
+    """Set ramp up and ramp down (1..5 each). Returns the DEVS result (1); raises ValueError for a bad
+    value and OSError when the write fails, the firmware refuses it or another debugfs user changed the
+    selected device."""
+    for v in (up, down):
+        if type(v) is not int or not HYST_MIN <= v <= HYST_MAX:
+            raise ValueError(f"Fan response must be {HYST_MIN}..{HYST_MAX}")
+    _wmi_select(HYST_DEVID)
+    _debugfs_write("ctrl_param", f"0x{(down << 8) | up:08x}")
+    # dev_id is global to the kernel: never send the parameter to a device someone else selected
+    if _wmi_result(_debugfs_read("dev_id")) != HYST_DEVID:
+        raise OSError("the WMI device selection changed during the write")
+    # reading devs runs the call; asus-wmi treats any answer but 1 as a failed DEVS
+    result = _wmi_result(_debugfs_read("devs"))
+    if result != 1:
+        raise OSError(f"the firmware answered {result!r}")
+    return result

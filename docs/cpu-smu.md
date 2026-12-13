@@ -328,6 +328,78 @@ The BIOS method using `AM00` is `A018` on Dragon Range and has other names on ot
 (for example `A127`). The module checks only the mutex name; the order of operations in those
 other families' methods has not been decoded.
 
+## Power limits and Curve Optimizer
+
+CPU tuning is a second, separate use of the module. It is **off** until the user switches it on
+(CPU tuning card on the Fans and power page, or `boreasctl tuning on`); nothing is written before
+that, also not at install. It is offered only on Dragon Range / Raphael (family 0x19 model 0x61):
+the module answers `EOPNOTSUPP` everywhere else, including Fire Range / Granite Ridge, which share
+the commands in RyzenAdj but have not been run with this module.
+
+What it writes, per mode (`smu_limits`, `co_all` in config.json):
+
+| Value | Service range | Module range | MP1 command (RyzenAdj `lib/api.c`, Dragon Range) |
+| --- | --- | --- | --- |
+| STAPM (`stapm_w`) | 30..130 W | 5..200 W | `0x4f` |
+| slow PPT (`ppt_slow_w`) | 65..130 W | 5..200 W | `0x5f` |
+| fast PPT (`ppt_fast_w`) | 65..130 W | 5..200 W | `0x3e` |
+| STAPM time (`stapm_time_s`) | 1..3600 s | 1..3600 s | `0x4e` |
+| slow PPT time (`slow_time_s`) | 1..1000 s | 1..3600 s | `0x60` |
+| TDC (`tdc_a`) | 20..150 A | 20..250 A | `0x3c` |
+| Curve Optimizer, all cores (`co_all`) | -30..0 | -30..0 | PSMU `0x07` |
+
+The three power ranges are what asus-armoury already allows on a G713PV (`ppt_pl1_spl` 30..130 W,
+`ppt_pl2_sppt` and `ppt_pl3_fppt` 65..130 W). Another Dragon Range laptop can offer a narrower ASUS
+range, so on such a model the socket (root:wheel 0660) can set a power limit its ASUS sliders could
+not; the three power limits
+must rise in order (STAPM ≤ slow PPT ≤ fast PPT). TDC, the time constants and the Curve Optimizer
+have no ASUS counterpart: they are reachable from the same socket, so only members of the wheel group
+(the administrators) can set them, the module refuses anything outside its own ranges whoever asks,
+the values are gone after a power cycle and the boot guard below pauses them after a freeze. EDC, SoC currents and skin temperatures have no
+Dragon Range command in RyzenAdj and are not offered.
+
+How it is written:
+
+- After the mode's temperature ceiling, so the ceiling's first write never waits behind the tuning
+  writes. Then again 5 s and 12 s later (the firmware puts its own ceiling back 3.5-4.2 s after a
+  profile write; the limits are assumed to follow it until measured) and every 60 s while it is on.
+- Limits cannot be read back (that needs the PM table in DRAM); the status shows what the SMU
+  acknowledged. A limit removed from a mode is given back by writing the platform profile again; as
+  that is not measured, the card lists such values as "may stay until restart".
+- The Curve Optimizer goes to the PSMU mailbox (`0x03B10524` / `0x03B10570` / `0x03B10A40`,
+  RyzenAdj `lib/nb_smu_ops.c`), with its own "no reply" flag: a silent PSMU never disables the MP1
+  ceiling. Once the PSMU stopped answering, the module stops reporting the CO caps (the limits and
+  the ceiling stay), and the service treats `ETIMEDOUT` / `EIO` from `SET_CO_ALL` / `GET_CO` as "the
+  CPU did not take the offset", without latching the bridge. The module asks the PSMU only after the
+  user switched tuning on (`GET_CAPS` with arg 1), with the read-only `GetDldoPsmMargin` (`0xD5`) on
+  the first CCD's slots until one answers; a probe that met the BIOS lock (`EBUSY`) or a mailbox not
+  ready yet (nothing written) is run again on the next request. After a write, Boreas reads back one
+  answering slot per CCD; a slot that does not answer is fused off.
+- Both mailboxes use the same locks and pacing, `\_SB.AM00` included, so rule 2 above holds for the
+  PSMU too.
+- A tuning op the module does not know (`EINVAL`, an older module), a CPU without it
+  (`EOPNOTSUPP`), a value outside the module's range (`ERANGE`) or any non-OK SMU status (an unknown
+  one included) fails that write only and never latches the bridge. A transport fault (`ETIMEDOUT`,
+  `EIO`) on the MP1 mailbox (a power limit) latches it as before, since the ceiling shares that
+  mailbox; on the PSMU it does not (above).
+- Turning tuning off writes the offset back to 0 and writes the profile. A clean service stop writes
+  the offset back to 0 (it is written again at the next start). Limits stay until the restart: a
+  stop, an uninstall or `BOREAS_SMU=0` does not write the profile. The held file below keeps them
+  (and the values listed as "may stay until restart") across a service restart in the same boot.
+
+Boot guard. Before the first write of a new set of values Boreas leaves
+`/var/lib/boreas/cpu-tuning-pending` (boot id, values), synced to the disk. It is removed after
+120 s, or at a clean stop. If the service finds it at start with another boot id, the computer
+stopped while those values were on: CPU tuning is paused, nothing is written, and the card offers
+"Turn on again". `/var/lib/boreas/cpu-tuning-held.json` keeps what the SMU holds in this boot, so a
+restarted service still puts a removed offset back to 0. It is written only when those values change,
+not at every re-send.
+
+Not measured yet (needs the user's approval on the machine): the module's first `GET_CAPS` and CO
+probe, `GET_CO` on all 8 slots of both CCDs, `SET_CO_ALL -5` with read-back, a stress test
+(`stress-ng` on 24 threads), whether a profile write, s2idle or a power source change resets the
+limits or the offset, and that a reboot clears them.
+
 ## History: the raw userspace transport (removed)
 
 Versions up to 0.1.6 reached the SMU from userspace through the root complex PCI config window

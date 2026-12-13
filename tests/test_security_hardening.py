@@ -195,6 +195,11 @@ def gui_requests():
         cpu_governor_cb=Mock(**{"currentData.return_value": max(hw.CPU_GOVERNORS, key=len)}),
         cpu_temp=Mock(slider=Mock(**{"value.return_value": 95, "maximum.return_value": 96})),
         cpu_floor=Mock(slider=Mock(**{"value.return_value": 300, "minimum.return_value": 1})),
+        fw_profile_cb=Mock(**{"currentData.return_value": max(hw.PROFILE_BY_BASE.values(), key=len)}),
+        cpu_epp_cb=Mock(**{"currentData.return_value": max(hw.EPP_NAMES, key=len)}),
+        cpu_cores=Mock(slider=Mock(**{"value.return_value": 4095, "maximum.return_value": 4096})),
+        mode_command=Mock(**{"text.return_value": "x" * 500}),  # kept in the user's settings, not sent
+        mode_names={i: f"Mode {i}" for i in range(config.MAX_MODES)},
         editors={fan: SimpleNamespace(curve=[110] * fans.POINTS + [100] * fans.POINTS)
                  for fan in fans.FANS}, curve_ready=set(fans.FANS))
     with patch.object(F, "run_async", side_effect=lambda fn, cb: fn()):
@@ -247,7 +252,8 @@ class RequestSizeTests(unittest.TestCase):
 
 class InstallerIsolationTests(unittest.TestCase):
     def test_root_python_calls_are_isolated_except_explicit_source_directory(self):
-        for path, expected in (("install.sh", 2), ("tools/install-reviewed.sh", 2)):
+        # install.sh: the two PySide6 checks and the language list read from the source folder (sys.argv[1])
+        for path, expected in (("install.sh", 3), ("tools/install-reviewed.sh", 2)):
             commands = [line for line in (REPO / path).read_text().splitlines()
                         if not line.lstrip().startswith("#") and re.search(r"\bpython3(?:\s|$)", line)]
             isolated = 0
@@ -325,11 +331,12 @@ class ProcessNameTests(unittest.TestCase):
 
     def test_gui_tooltip_escapes_process_markup(self):
         from boreas.gui.app import gpu_users_summary
-        line, tip = gpu_users_summary(["<b>&game(12)"])
-        self.assertTrue(line)
-        self.assertEqual(tip, "<qt>&lt;b&gt;&amp;game(12)</qt>")
+        from boreas.gui.app import plain_tip
+        apps, names = gpu_users_summary(["<b>&game(12)"])
+        self.assertEqual(apps, 1)
+        self.assertEqual(plain_tip("cardwire\n" + names), "<qt>cardwire<br>&lt;b&gt;&amp;game(12)</qt>")
         # without markup the list stays plain text: "&" and quotes show as written, no entities
-        self.assertEqual(gpu_users_summary(["Baldur's Gate(7)", "a&b(8)"])[1],
+        self.assertEqual(plain_tip(gpu_users_summary(["Baldur's Gate(7)", "a&b(8)"])[1]),
                          "Baldur's Gate(7), a&b(8)")
 
 
@@ -369,7 +376,7 @@ class KeyboardCommandSecurityTests(unittest.TestCase):
     def test_missing_arguments_are_short_english_errors_not_faults(self):
         requests = [{"cmd": "kbd_profile_save"}, {"cmd": "kbd_profile_save", "name": "Game"},
                     {"cmd": "kbd_profile_apply"}, {"cmd": "kbd_profile_delete"},
-                    {"cmd": "game_bind"}, {"cmd": "game_bind", "match": "game"},
+                    {"cmd": "game_bind"}, {"cmd": "game_bind", "match": "game", "profile": "1"},
                     {"cmd": "game_unbind"}]
         expected = ["Invalid keyboard profile name", "No keyboard lighting to save", "Unknown keyboard profile",
                     "Unknown keyboard profile", "Invalid game executable name", "Unknown keyboard profile",
@@ -395,7 +402,7 @@ class KeyboardCommandSecurityTests(unittest.TestCase):
                 {"cmd": "kbd_profile_apply", "id": bad},
                 {"cmd": "kbd_profile_delete", "id": bad},
                 {"cmd": "game_bind", "match": bad, "profile": "1"},
-                {"cmd": "game_bind", "match": "game", "profile": bad},
+                *([{"cmd": "game_bind", "match": "game", "profile": bad}] if bad is not None else []),
                 {"cmd": "game_unbind", "match": bad}))
         for request in requests:
             if request == {"cmd": "kbd_profile_apply", "id": None}:
@@ -405,6 +412,130 @@ class KeyboardCommandSecurityTests(unittest.TestCase):
             with self.subTest(request=request), self.assertRaises(ValueError):
                 d.handle(request)
         self.assertEqual(json.dumps(d.cfg.data, sort_keys=True), before)
+
+    def test_game_mode_battery_profile_and_full_charge_commands_roundtrip_over_json(self):
+        d = self.service
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        with patch.object(d, "apply_aura"), patch.object(hw, "set_kbd_brightness"), \
+                patch.object(hw, "set_profile"), patch.object(hw, "set_charge_limit", return_value=100):
+            replies = self.exchange([
+                {"cmd": "kbd_profile_save", "name": "Game"},
+                {"cmd": "game_bind", "match": "game.exe", "profile": "1", "mode": 1},
+                {"cmd": "game_bind", "match": "other.exe"},
+                {"cmd": "set_game_defaults", "mode": 2, "profile": "1"},
+                {"cmd": "set_battery_kbd_profile", "profile": "1"},
+                {"cmd": "set_source_mode", "source": "battery", "mode": 2},
+                {"cmd": "set_game_defaults"}, {"cmd": "set_battery_kbd_profile"}])
+        self.assertEqual(replies, [{"ok": True, "id": "1"}] + [{"ok": True}] * 7)
+        loaded = config.Config(d.cfg.path)
+        self.assertEqual(loaded["game_profiles"], [{"match": "game.exe", "profile": "1", "mode": 1},
+                                                   {"match": "other.exe", "profile": None, "mode": None}])
+        self.assertEqual((loaded["game_mode"], loaded["game_profile"], loaded["battery_kbd_profile"]),
+                         (None, None, None))
+
+    def test_game_rules_roundtrip_over_json(self):
+        d = self.service
+        with patch.object(hw, "set_profile"):
+            replies = self.exchange([
+                {"cmd": "game_bind", "match": "@any", "mode": 1},
+                {"cmd": "game_bind", "match": "@steam:730"},
+                {"cmd": "game_bind", "match": "@path:/opt/Game/bin/game"},
+                {"cmd": "game_bind", "match": "@steam:7a"},
+                {"cmd": "game_bind", "match": "@path:../x"},
+                {"cmd": "game_unbind", "match": "@any"}])
+        self.assertEqual(replies, [{"ok": True}] * 3 + [{"ok": False, "error": "Invalid Steam app ID"},
+                                                        {"ok": False, "error": "Invalid program path"},
+                                                        {"ok": True}])
+        self.assertEqual(config.Config(d.cfg.path)["game_profiles"], [
+            {"match": "@steam:730", "profile": None, "mode": None},
+            {"match": "@path:/opt/Game/bin/game", "profile": None, "mode": None}])
+
+    def test_new_commands_reject_bad_types_and_unknown_ids_without_mutating_config(self):
+        d = self.service
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        with patch.object(d, "apply_aura"), patch.object(hw, "set_kbd_brightness"):
+            d.handle({"cmd": "kbd_profile_save", "name": "Game"})
+        before = json.dumps(d.cfg.data, sort_keys=True)
+        requests = [{"cmd": "game_bind"}, {"cmd": "set_source_mode"}, {"cmd": "charge_full_once"}]
+        for bad in (True, 1, [], {}, "9", "", 99, -1, 1.5):
+            requests += [{"cmd": "game_bind", "match": "game", "profile": bad},
+                         {"cmd": "game_bind", "match": "game", "mode": bad},
+                         {"cmd": "set_game_defaults", "profile": bad}, {"cmd": "set_game_defaults", "mode": bad},
+                         {"cmd": "set_battery_kbd_profile", "profile": bad},
+                         {"cmd": "set_source_mode", "source": "ac", "mode": bad},
+                         {"cmd": "set_source_mode", "source": bad, "mode": 0}]
+        requests += [{"cmd": "set_source_mode", "source": "ac", "mode": None},
+                     {"cmd": "set_source_mode", "source": None, "mode": 0}]
+        requests += [{"cmd": "charge_full_once", "on": bad} for bad in (None, 1, 0, "true", [], {})]
+        for request in requests:
+            mode = request.get("mode")
+            good_mode = type(mode) is int and mode in (0, 1, 2)      # the built-in modes exist
+            if request["cmd"] == "set_source_mode":
+                if request.get("source") in ("ac", "battery") and good_mode:
+                    continue
+            elif request.get("profile") == "1" or (good_mode and request["cmd"] != "charge_full_once"):
+                continue            # valid ids (profile 1 exists)
+            with self.subTest(request=request), self.assertRaises(ValueError):
+                d.handle(request)
+        self.assertEqual(json.dumps(d.cfg.data, sort_keys=True), before)
+        self.assertFalse(d.full_once)
+
+    def test_system_card_commands_reject_bad_types_without_mutating_config(self):
+        from boreas import syspower
+        d = self.service
+        before = json.dumps(d.cfg.data, sort_keys=True)
+        requests = []
+        for bad in (True, 1, 0, [], {}, 1.5, "on", ""):
+            if type(bad) is not bool:
+                requests += [{"cmd": "set_lid_keep_awake", "value": bad}, {"cmd": "set_powerd_battery", "value": bad}]
+            if type(bad) is not int:      # 0, 1 and 2 are the built-in modes
+                requests.append({"cmd": "set_source_mode", "source": "usbc", "mode": bad})
+            if not isinstance(bad, str):
+                requests.append({"cmd": "set_mem_sleep", "value": bad})
+        requests += [{"cmd": "set_lid_keep_awake"}, {"cmd": "set_powerd_battery"},
+                     {"cmd": "set_lid_keep_awake", "value": None}, {"cmd": "set_powerd_battery", "value": None},
+                     {"cmd": "set_mem_sleep", "value": "../../x"}, {"cmd": "set_mem_sleep", "value": "deep\nmem"},
+                     {"cmd": "set_source_mode", "source": "usbc", "mode": 99}]
+        with patch.object(syspower, "start_lid_inhibitor") as spawn, \
+                patch.object(syspower, "mem_sleep_options", return_value=["s2idle", "deep"]), \
+                patch.object(syspower, "set_mem_sleep", wraps=syspower.set_mem_sleep), \
+                patch.object(syspower.hw, "write") as write, patch.object(d, "powerd_kick") as kick:
+            for request in requests:
+                with self.subTest(request=request), self.assertRaises(ValueError):
+                    d.handle(request)
+        spawn.assert_not_called()
+        write.assert_not_called()
+        kick.assert_not_called()
+        self.assertEqual(json.dumps(d.cfg.data, sort_keys=True), before)
+
+    def test_system_card_commands_roundtrip_over_json(self):
+        from boreas import syspower
+        d = self.service
+        with patch.object(syspower, "set_mem_sleep") as sleep_write, \
+                patch.object(syspower, "start_lid_inhibitor") as spawn, \
+                patch.object(d, "powerd_kick") as kick, patch.object(d, "apply_mode"):
+            replies = self.exchange([
+                {"cmd": "set_mem_sleep", "value": "deep"},
+                {"cmd": "set_lid_keep_awake", "value": True},
+                {"cmd": "set_powerd_battery", "value": True},
+                {"cmd": "set_source_mode", "source": "usbc", "mode": 2}])
+        self.assertEqual(replies, [{"ok": True}] * 4)
+        sleep_write.assert_called_once_with("deep")
+        kick.assert_called_once()
+        self.assertEqual(spawn.call_count, 1 if d.lid_present else 0)
+        loaded = config.Config(d.cfg.path)
+        self.assertEqual((loaded["mem_sleep"], loaded["lid_keep_awake"], loaded["powerd_battery_stop"],
+                          loaded["mode_usbc"]), ("deep", True, True, 2))
+        d.system_shutdown()
+
+    def test_full_charge_command_roundtrips_over_json(self):
+        d = self.service
+        with patch.object(hw, "battery_info", return_value={"limit": 80, "status": "Charging", "capacity": 50}), \
+                patch.object(hw, "set_charge_limit", return_value=100) as write:
+            replies = self.exchange([{"cmd": "charge_full_once", "on": True}, {"cmd": "charge_full_once", "on": False}])
+        self.assertEqual(replies, [{"ok": True}, {"ok": True}])
+        self.assertFalse(d.full_once)
+        self.assertEqual([c.args for c in write.call_args_list], [(100,), (80,)])
 
     def test_profile_redesign_commands_roundtrip_and_reject_duplicate_names_over_json(self):
         d = self.service
@@ -469,5 +600,146 @@ class KeyboardCommandSecurityTests(unittest.TestCase):
             self.assertEqual([p["id"] for p in d.status()["kbd_profiles"]], [huge, next_id])
 
 
+class DiagnosticsCommandSecurityTests(unittest.TestCase):
+    """The diagnostics command reads what the service chooses: nothing in a request names a path."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = config.Config(os.path.join(tmp.name, "config.json"))
+        cfg.fresh = False
+        self.service = daemon.Daemon(cfg)
+
+    def exchange(self, wire):
+        sock = ScriptedSocket([(0, wire)])
+        with patch.object(daemon, "log"):
+            daemon.Handler(sock, None, SimpleNamespace(daemon_obj=self.service))
+        return [json.loads(line) for line in sock.written.splitlines()]
+
+    def test_extra_keys_never_reach_the_builder(self):
+        seen = []
+        with patch.object(daemon.diagnostics, "build",
+                          lambda status, *args, **kw: seen.append((args, kw)) or "TEXT"):
+            replies = self.exchange((json.dumps({"cmd": "diagnostics", "path": "/etc/shadow",
+                                                 "cmd_line": ["sh", "-c", "id"], "journal": "yes"}) + "\n").encode())
+        self.assertEqual(replies, [{"ok": True, "text": "TEXT"}])
+        self.assertEqual(seen, [((), {"journal": True})])
+
+    def test_request_size_limit_still_applies(self):
+        with patch.object(daemon.diagnostics, "build", side_effect=AssertionError("must not run")):
+            big = json.dumps({"cmd": "diagnostics", "pad": "x" * (daemon.MAX_REQUEST + 10)}).encode() + b"\n"
+            replies = self.exchange(big)
+        self.assertEqual(replies, [{"ok": False, "error": "Request too large"}])
+
+
+class GpuTuneFieldTests(unittest.TestCase):
+    """GPU tuning values arrive over the socket: only the known names, as bounded ints."""
+
+    def test_unknown_or_non_int_fields_are_refused(self):
+        bad = [{"gpu_tune": {"extra": 1}}, {"gpu_tune": {"core_offset": "50"}}, {"gpu_tune": {"core_lock": 1.5}},
+               {"gpu_tune": {"mem_lock": True}}, {"gpu_tune": ["core_offset"]}, {"gpu_apply": "yes"},
+               {"gpu_tune": {"core_lock": 99999}}]
+        for data in bad:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                config.check_mode_fields(data)
+
+    def test_stored_values_outside_the_caps_are_dropped(self):
+        entry = config.sanitize_mode({"base": 0, "name": "x", "gpu_apply": 1,
+                                      "gpu_tune": {"core_offset": 900, "mem_offset": -100, "cmd": "id"}})
+        self.assertIs(entry["gpu_apply"], False)
+        self.assertEqual(entry["gpu_tune"], {"mem_offset": -100})
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeviceCommandSecurityTests(unittest.TestCase):
+    """The hardware switches: the only stored path root writes through, and the raw WMI whitelist."""
+
+    PORT = "/sys/devices/pci0000:00/usb3/3-0:1.0/usb3-port1"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = os.path.join(tmp.name, "root")
+        patcher = patch.object(hw, "ROOT", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for path, value in ((self.PORT + "/disable", "0"), (self.PORT + "/connect_type", "not used"),
+                            (hw.DEBUGFS_WMI + "/dsts", "DSTS(0x600c2) = 0x10007"),
+                            (hw.DEBUGFS_WMI + "/devs", "DEVS(0x600c2, 0x0) = 0x1")):
+            os.makedirs(os.path.dirname(self.root + path), exist_ok=True)
+            Path(self.root + path).write_text(value + "\n")
+        # a target outside sysfs that a hostile entry could try to reach through a link
+        self.victim = os.path.join(tmp.name, "victim")
+        os.makedirs(self.victim)
+        Path(self.victim + "/disable").write_text("0\n")
+        os.makedirs(self.root + "/sys/devices/evil", exist_ok=True)
+        os.symlink(self.victim, self.root + "/sys/devices/evil/usb1-port1")
+        self.config_path = os.path.join(tmp.name, "config.json")
+
+    def service(self, stored):
+        Path(self.config_path).write_text(json.dumps(stored))
+        cfg = config.Config(self.config_path)
+        cfg.fresh = False
+        with patch.object(daemon, "log"):
+            d = daemon.Daemon(cfg)
+        self.addCleanup(d.key_listener.stop)
+        return d
+
+    def test_hostile_camera_ports_never_reach_a_write_outside_sys_devices(self):
+        hostile = ["/etc/shadow", "../../etc/usb1-port1", "/sys/devices/../../etc/usb1-port1",
+                   "/sys/devices/evil/usb1-port1", "/sys/devices/x/usb1-port1/../../../etc/usb1-port1",
+                   "/sys/devices/a/usb1-port1\x00", self.PORT]
+        d = self.service({"camera_off": True, "camera_ports": hostile})
+        self.assertEqual(d.cfg["camera_ports"], ["/sys/devices/evil/usb1-port1", self.PORT])
+        written = []
+        real_write = hw.write
+
+        def record(path, value):
+            written.append(path)
+            real_write(path, value)
+        with patch.object(hw, "write", side_effect=record), patch.object(daemon, "log"):
+            d.apply_extras()
+            d.handle({"cmd": "set_device", "name": "camera", "enabled": True})
+        self.assertEqual(written, [self.PORT + "/disable"] * 2)
+        self.assertEqual(Path(self.victim + "/disable").read_text(), "0\n")
+
+    def test_device_and_key_commands_roundtrip_over_json(self):
+        d = self.service({})
+        requests = [{"cmd": "set_aura_key", "value": "mic_mute"}, {"cmd": "set_aura_key", "value": ["open"]},
+                    {"cmd": "set_device", "name": "../camera", "enabled": False},
+                    {"cmd": "set_device", "name": "camera", "enabled": "false"},
+                    {"cmd": "set_boot_sound", "value": True}, {"cmd": "set_backlight", "percent": "100"},
+                    {"cmd": "wait_key", "since": 0, "since_seq": 0, "timeout": 0},
+                    {"cmd": "wait_key", "since": 0, "since_seq": -1, "timeout": 0}]
+        sock = ScriptedSocket([(0, b"".join((json.dumps(r) + "\n").encode() for r in requests))])
+        with patch.object(daemon, "log"):
+            daemon.Handler(sock, None, SimpleNamespace(daemon_obj=d))
+        replies = [json.loads(line) for line in sock.written.splitlines()]
+        self.assertEqual(replies[0], {"ok": True})
+        self.assertEqual([r["ok"] for r in replies[1:6]], [False] * 5)
+        self.assertEqual(replies[6], {"ok": True, "open": 0, "seq": 0, "events": []})
+        self.assertFalse(replies[7]["ok"])
+        self.assertEqual(config.Config(self.config_path)["aura_key"], "mic_mute")
+        self.assertEqual(Path(self.root + self.PORT + "/disable").read_text(), "0\n")
+
+    def test_the_wmi_device_id_written_is_always_the_constant(self):
+        d = self.service({})
+        written = []
+        real_write = hw.write
+
+        def record(path, value):
+            written.append((path, str(value)))
+            real_write(path, value)
+        with patch.object(hw, "write", side_effect=record), patch.object(daemon, "log"):
+            d.handle({"cmd": "set_status_led_control", "value": True})
+            with self.assertRaises(OSError):   # the fake firmware does not change: the read back fails
+                d.handle({"cmd": "set_status_led", "value": False, "dev_id": "0x00120057", "devid": 1,
+                          "ctrl_param": 255})
+        ids = [value for path, value in written if path.endswith("/dev_id")]
+        self.assertTrue(ids)
+        self.assertEqual(set(ids), {"0x000600c2"})
+        self.assertEqual([value for path, value in written if path.endswith("/ctrl_param")], ["0"])
+        self.assertTrue(all(path.startswith(hw.DEBUGFS_WMI + "/") for path, _ in written))

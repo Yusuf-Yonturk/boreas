@@ -3,7 +3,7 @@
 
 Name:           boreas-smu-kmod
 Version:        1
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Kernel module for boreas-smu
 License:        GPL-2.0-only
 Source0:        boreas-smu-%{version}.tar.gz
@@ -59,5 +59,8 @@ echo "boreas_smu" > %{buildroot}%{_modulesloaddir}/boreas_smu.conf
 %endif
 
 %changelog
+* Sun Dec 13 2026 Yusuf Yontürk - 1-2
+- The module gains the CPU tuning operations (limits, Curve Optimizer); rebuild it
+
 * Tue Dec 01 2026 DarshK35 <darsh.kumar2002@gmail.com> - 1-1
 - Initial package

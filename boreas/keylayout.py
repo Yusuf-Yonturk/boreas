@@ -247,3 +247,18 @@ LAYOUTS = {
 
 # Substrings of /sys/class/dmi/id/product_name; the controller must also report perkey.
 PRODUCT_NAMES = {"strix17": ("G713", "G733P")}
+
+
+def key_columns(layout_name: str) -> dict:
+    """The horizontal center of each key, 0 (left edge) to 1 (right edge of the widest row), measured the
+    way the key color editor draws the keyboard. The lightbar spans the whole width: 0.5."""
+    rows = LAYOUTS[layout_name]["rows"]
+    widest = max(sum(width + gap for _key, _label, width, gap in row) for row in rows)
+    out = {}
+    for row in rows:
+        x = 0.0
+        for key, _label, width, gap in row:
+            x += gap
+            out[key] = 0.5 if key == "lightbar" else (x + width / 2) / widest
+            x += width
+    return out

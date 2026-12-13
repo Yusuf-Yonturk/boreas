@@ -57,6 +57,10 @@ Then open **Boreas** from the application menu and choose **Enable Boreas**.
 
 More in [docs/install.md](docs/install.md#arch-and-cachyos-package).
 
+### NixOS
+
+The repository is a flake with a NixOS module: add it to your system flake and set `services.boreas.enable = true;`. See [docs/nixos.md](docs/nixos.md).
+
 ## Features
 
 - Silent, Balanced and Turbo modes, plus your own custom modes.
@@ -72,8 +76,11 @@ More in [docs/install.md](docs/install.md#arch-and-cachyos-package).
 - Keyboard profiles: saved lighting you switch between, and a profile per game that applies while the game runs.
 - A keyboard color that follows the CPU temperature, the GPU mode or the battery.
 - Battery charge limit.
-- Refresh rate and panel overdrive. Refresh rate control needs KDE.
-- 11 languages, 60 themes besides Light and Dark, and updates from inside the app.
+- Refresh rate and panel overdrive. Refresh rate works on KDE, GNOME 48+, Hyprland, sway and other wlroots desktops, and X11.
+- Dictation: hold a shortcut, speak, and the text is typed where you are writing. Recognition runs on your computer with whisper.cpp. Off until you turn it on.
+- An on-screen keyboard (US and Turkish labels) and gamepad navigation in the window, both in Settings, Desktop. The keyboard needs write access to `/dev/uinput`; Boreas does not change its permissions.
+- A virtual microphone with noise suppression, an equalizer, echo, reverb and voice pitch, through PipeWire. Off until you turn it on.
+- 11 core languages and 27 more machine-translated ones, 60 themes besides Light and Dark, and updates from inside the app.
 
 The full table and the list of what is not done yet are in [docs/features.md](docs/features.md).
 

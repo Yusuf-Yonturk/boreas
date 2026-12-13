@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QFra
                                QLayout, QPushButton, QScrollArea, QSizePolicy, QSlider, QStyle, QToolTip,
                                QVBoxLayout, QWidget)
 
-from .common import T, u, uv
+from .. import prefs
+from .common import T, bus, u, uv
 
 
 class Switch(QAbstractButton):
@@ -200,6 +201,26 @@ class Segmented(QFrame):
                 self.setMinimumHeight(h)
 
 
+class LinkButton(QPushButton):
+    """A flat button that reads as a link; its colour follows the theme."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self.setObjectName("link")
+        self.setFlat(True)
+        self.setCursor(Qt.PointingHandCursor)
+        bus.changed.connect(self.restyle)
+        self.restyle()
+
+    def restyle(self):
+        self.setStyleSheet(f"QPushButton#link {{ background:transparent; border:none; padding:0; "
+                           f"color:{T['link']}; text-align:left; }}")
+
+
+def link_button(text: str) -> QPushButton:
+    return LinkButton(text)
+
+
 def hline() -> QFrame:
     f = QFrame()
     f.setObjectName("hline")
@@ -368,6 +389,19 @@ def scroll_page(content: QWidget) -> QScrollArea:
     return sa
 
 
+def keep_right_edge(page: QScrollArea, lay, margin: int) -> None:
+    """While the page's scroll bar is shown it takes its width from the right margin, so the cards keep the
+    right edge of the tab bar above them."""
+    bar = page.verticalScrollBar()
+
+    def sync(_lo=0, hi=0):
+        right = max(0, margin - bar.sizeHint().width()) if hi > 0 else margin
+        m = lay.contentsMargins()
+        if m.right() != right:
+            lay.setContentsMargins(m.left(), m.top(), right, m.bottom())
+    bar.rangeChanged.connect(sync)
+
+
 def footer_bar(inner: QHBoxLayout) -> QWidget:
     """Bottom bar, 72 px high, with a thin line on top."""
     outer = QWidget()
@@ -412,9 +446,11 @@ class ControlRow(QWidget):
 
 class ValueSlider(QWidget):
     def __init__(self, label: str, lo: int, hi: int, value: int, unit: str, max_text: str = "", min_text: str = "",
-                 info: str = ""):
+                 info: str = "", temperature: bool = False):
         super().__init__()
         self.unit, self.max_text, self.min_text = unit, max_text, min_text
+        # temperature: the value stays in Celsius, the caption follows the unit the window shows (prefs)
+        self.temperature = temperature
         self.setFixedHeight(uv(46))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -446,8 +482,14 @@ class ValueSlider(QWidget):
         self.value.ensurePolished()
         fm = self.value.fontMetrics()
         texts = [t for t in (self.max_text, self.min_text) if t]
-        texts += [f"{self.slider.minimum()}{self.unit}", f"{self.slider.maximum()}{self.unit}"]
+        texts += [self._caption(v, unit) for v in (self.slider.minimum(), self.slider.maximum())
+                  for unit in (prefs.TEMP_UNITS if self.temperature else (None,))]
         return max(u(60), max(fm.horizontalAdvance(t) for t in texts) + 2)
+
+    def _caption(self, v, unit=None) -> str:
+        if self.temperature:
+            return f"{prefs.temp_number(v, unit)}{prefs.temp_unit_symbol(unit)}"
+        return f"{v}{self.unit}"
 
     def _show(self, v):
         if self.max_text and v >= self.slider.maximum():
@@ -455,7 +497,11 @@ class ValueSlider(QWidget):
         elif self.min_text and v <= self.slider.minimum():
             self.value.setText(self.min_text)
         else:
-            self.value.setText(f"{v}{self.unit}")
+            self.value.setText(self._caption(v))
+
+    def refresh(self):
+        """Draw the caption again (the temperature unit changed)."""
+        self._show(self.slider.value())
 
 
 _FAN_SVG = (

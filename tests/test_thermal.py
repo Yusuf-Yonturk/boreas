@@ -984,3 +984,208 @@ class TestBridgeOptInWarning(unittest.TestCase):
         with patch.object(c.bridge, "requested", return_value=True), \
                 patch.object(c.bridge, "available", return_value=True):
             self.assertIsNone(c.opt_in_warning())
+
+
+class TestSmuTuningBridge(unittest.TestCase):
+    """The tuning ops (limits, Curve Optimizer) on a fake module; the Tctl ceiling must survive them."""
+
+    def setUp(self):
+        import errno as _errno
+        self.errno = _errno
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dev = os.path.join(self.tmp.name, "boreas-smu")
+        self.opt_in = os.path.join(self.tmp.name, "smu")
+        open(self.dev, "wb").close()
+        open(self.opt_in, "w").close()
+        self.calls = []
+        self.errors = {}  # op -> OSError raised for it
+        self.responses = {ryzen.OP_VERSION: (ryzen.OK, 0x546900),
+                          ryzen.OP_CAPS: (ryzen.OK, ryzen.CAP_LIMITS | ryzen.CAP_CO | ryzen.CAP_CO_READ
+                                          | ryzen.CAP_PROBED)}
+
+        def fake_ioctl(fd, buf):
+            abi, op, arg, st, res, r0, r1, r2 = struct.unpack("<8I", buf)
+            self.assertEqual((abi, st, res, r1, r2), (ryzen.ABI, 0, 0, 0, 0))
+            if op != ryzen.OP_SET_LIMIT:
+                self.assertEqual(r0, 0)  # the kind travels in reserved[0] for SET_LIMIT only
+            self.calls.append((op, arg, r0))
+            if op in self.errors:
+                raise self.errors[op]
+            status, result = self.responses.get(op, (ryzen.OK, 0))
+            buf[:] = struct.pack("<8I", abi, op, arg, status, result, 0, 0, 0)
+
+        self.bridge = ryzen.BridgeSmu(family=ryzen.FAMILIES[(0x19, 0x61)], path=self.dev,
+                                      opt_in_path=self.opt_in)
+        self.bridge._ioctl = fake_ioctl
+
+    def test_set_limit_sends_kind_and_module_unit(self):
+        self.bridge.set_limit("stapm_w", 70)
+        self.assertEqual(self.calls, [(ryzen.OP_SET_LIMIT, 70000, 1)])
+        expected = {"ppt_fast_w": (90, 90000, 2), "ppt_slow_w": (80, 80000, 3),
+                    "stapm_time_s": (200, 200, 4), "slow_time_s": (5, 5, 5), "tdc_a": (100, 100000, 6)}
+        for kind, (value, arg, code) in expected.items():
+            self.calls.clear()
+            self.bridge.set_limit(kind, value)
+            self.assertEqual(self.calls, [(ryzen.OP_SET_LIMIT, arg, code)], kind)
+        self.assertEqual(set(expected) | {"stapm_w"}, set(ryzen.LIMIT_KINDS))
+
+    def test_out_of_range_values_never_reach_the_module(self):
+        self.calls.clear()
+        for kind, value in (("stapm_w", 131), ("stapm_w", 29), ("ppt_fast_w", 64), ("tdc_a", 151), ("slow_time_s", 0),
+                            ("stapm_w", True), ("stapm_w", "70"), ("stapm_w", 70.0), ("nope", 50)):
+            with self.subTest(kind=kind, value=value), self.assertRaises(ValueError):
+                self.bridge.set_limit(kind, value)
+        for value in (-31, 1, True, "x", -5.0):
+            with self.subTest(co=value), self.assertRaises(ValueError):
+                self.bridge.set_co_all(value)
+        for ccd, core in ((2, 0), (0, 8), (-1, 0), (True, 0)):
+            with self.subTest(ccd=ccd, core=core), self.assertRaises(ValueError):
+                self.bridge.get_co(ccd, core)
+        self.assertEqual(self.calls, [])
+
+    def test_co_all_is_twos_complement_and_get_co_sign_extends(self):
+        self.bridge.set_co_all(-20)
+        self.assertEqual(self.calls[-1], (ryzen.OP_SET_CO_ALL, 0xFFFFFFEC, 0))
+        self.responses[ryzen.OP_GET_CO] = (ryzen.OK, 0xFFFFFFEC)
+        self.assertEqual(self.bridge.get_co(1, 3), -20)
+        self.assertEqual(self.calls[-1], (ryzen.OP_GET_CO, (1 << 28) | (3 << 20), 0))
+        self.responses[ryzen.OP_GET_CO] = (ryzen.FAILED, 0)
+        self.assertIsNone(self.bridge.get_co(0, 7))  # a fused-off slot answers "failed"
+        self.assertEqual(self.bridge.error, "")
+
+    def test_old_module_does_not_latch_the_ceiling(self):
+        for op in (ryzen.OP_CAPS, ryzen.OP_SET_LIMIT, ryzen.OP_SET_CO_ALL, ryzen.OP_GET_CO):
+            self.errors[op] = OSError(self.errno.EINVAL, "Invalid argument")
+        self.assertEqual(self.bridge.caps(probe=True), 0)
+        self.assertTrue(self.bridge.module_old)
+        with self.assertRaises(ryzen.SmuUnsupported):
+            self.bridge.set_limit("stapm_w", 70)
+        self.assertEqual(self.bridge.error, "")
+        self.bridge.set(83)  # the Tctl ceiling still works
+        self.assertEqual(self.calls[-1], (ryzen.OP_SET_TCTL, 83, 0))
+
+    def test_unsupported_cpu_and_refused_value_do_not_latch(self):
+        self.errors[ryzen.OP_SET_LIMIT] = OSError(self.errno.EOPNOTSUPP, "Operation not supported")
+        with self.assertRaises(ryzen.SmuUnsupported) as cm:
+            self.bridge.set_limit("stapm_w", 70)
+        self.assertFalse(cm.exception.old)
+        self.errors[ryzen.OP_SET_LIMIT] = OSError(self.errno.ERANGE, "Numerical result out of range")
+        with self.assertRaises(ryzen.SmuError):
+            self.bridge.set_limit("stapm_w", 70)
+        self.assertEqual(self.bridge.error, "")
+
+    def test_rejected_status_does_not_latch(self):
+        self.responses[ryzen.OP_SET_LIMIT] = (ryzen.UNKNOWN_CMD, 0)
+        with self.assertRaises(ryzen.SmuRejected):
+            self.bridge.set_limit("tdc_a", 100)
+        self.assertEqual(self.bridge.error, "")
+        self.bridge.set(83)
+        self.assertEqual(self.calls[-1], (ryzen.OP_SET_TCTL, 83, 0))
+
+    def test_psmu_timeout_drops_only_the_offset(self):
+        # the Curve Optimizer has a mailbox of its own: when it stops answering, the Tctl ceiling
+        # (MP1) keeps working and the offset is no longer offered
+        self.assertTrue(self.bridge.caps(probe=True) & ryzen.CAP_CO)
+        full = self.responses[ryzen.OP_CAPS][1]
+        for err in (self.errno.ETIMEDOUT, self.errno.EIO):
+            for op, call in ((ryzen.OP_SET_CO_ALL, lambda: self.bridge.set_co_all(-5)),
+                             (ryzen.OP_GET_CO, lambda: self.bridge.get_co(0, 0))):
+                with self.subTest(err=err, op=op):
+                    self.bridge._caps = None
+                    self.responses[ryzen.OP_CAPS] = (ryzen.OK, full)
+                    self.bridge.caps(probe=True)
+                    self.errors.clear()
+                    self.errors[op] = OSError(err, os.strerror(err))
+                    # the module marked the PSMU wedged: GET_CAPS no longer offers the offset
+                    self.responses[ryzen.OP_CAPS] = (ryzen.OK, ryzen.CAP_LIMITS | ryzen.CAP_PROBED)
+                    with self.assertRaises(ryzen.SmuError) as cm:
+                        call()
+                    self.assertNotIsInstance(cm.exception, ryzen.SmuAccessError)
+                    self.assertEqual(self.bridge.error, "")
+                    self.assertFalse(self.bridge.caps() & (ryzen.CAP_CO | ryzen.CAP_CO_READ))
+                    self.assertTrue(self.bridge.caps() & ryzen.CAP_LIMITS)
+                    self.bridge.set(83)
+                    self.assertEqual(self.calls[-1], (ryzen.OP_SET_TCTL, 83, 0))
+
+    def test_an_unready_psmu_keeps_the_offset_the_module_still_offers(self):
+        # -ETIMEDOUT before anything was written does not wedge the PSMU: the module still offers
+        # the offset, so the service keeps it (and can put a held offset back)
+        self.assertTrue(self.bridge.caps(probe=True) & ryzen.CAP_CO)
+        self.errors[ryzen.OP_SET_CO_ALL] = OSError(self.errno.ETIMEDOUT, "Connection timed out")
+        with self.assertRaises(ryzen.SmuError):
+            self.bridge.set_co_all(-5)
+        self.assertEqual(self.bridge.error, "")
+        self.assertTrue(self.bridge.caps() & ryzen.CAP_CO)
+        self.assertIn((ryzen.OP_CAPS, 0, 0), self.calls)  # the module was asked again
+
+    def test_an_mp1_latch_does_not_stop_the_offset_reset(self):
+        # the module keeps the PSMU apart from MP1: a latched ceiling must not leave an undervolt
+        self.bridge.set_co_all(-20)
+        self.errors[ryzen.OP_SET_TCTL] = OSError(self.errno.ETIMEDOUT, "Connection timed out")
+        with self.assertRaises(ryzen.SmuAccessError):
+            self.bridge.set(83)
+        self.assertFalse(self.bridge.available())
+        with self.assertRaises(ryzen.SmuAccessError):
+            self.bridge.set_co_all(-20)  # a new offset is still refused
+        self.bridge.reset_co()
+        self.assertEqual(self.calls[-1], (ryzen.OP_SET_CO_ALL, 0, 0))
+        self.assertIn("timed out", self.bridge.error)  # still latched for everything else
+        os.unlink(self.opt_in)
+        with self.assertRaises(ryzen.SmuError):
+            self.bridge.reset_co()  # never without the opt-in
+
+    def test_mp1_timeout_on_a_limit_latches_like_the_ceiling(self):
+        # the limits share the MP1 mailbox with the ceiling: a mailbox that stopped answering is
+        # not used again for anything
+        self.errors[ryzen.OP_SET_LIMIT] = OSError(self.errno.ETIMEDOUT, "Connection timed out")
+        with self.assertRaises(ryzen.SmuAccessError):
+            self.bridge.set_limit("stapm_w", 70)
+        self.assertIn("timed out", self.bridge.error)
+        with self.assertRaises(ryzen.SmuAccessError):
+            self.bridge.set(83)
+
+    def test_unknown_status_fails_a_tuning_write_only(self):
+        self.responses[ryzen.OP_SET_LIMIT] = (0x42, 0)
+        with self.assertRaises(ryzen.SmuRejected) as cm:
+            self.bridge.set_limit("stapm_w", 70)
+        self.assertEqual(str(cm.exception), "The SMU rejected the command (0x42)")
+        self.assertEqual(self.bridge.error, "")
+        self.bridge.set(83)
+        self.assertEqual(self.calls[-1], (ryzen.OP_SET_TCTL, 83, 0))
+        self.responses[ryzen.OP_SET_TCTL] = (0x42, 0)  # on the ceiling it still latches
+        with self.assertRaises(ryzen.SmuAccessError):
+            self.bridge.set(83)
+
+    def test_tuning_messages_are_catalog_messages(self):
+        self.responses[ryzen.OP_SET_LIMIT] = (ryzen.FAILED, 0)
+        with self.assertRaises(ryzen.SmuRejected) as cm:
+            self.bridge.set_limit("tdc_a", 100)
+        self.assertEqual(str(cm.exception), "The SMU rejected the command (failed)")
+        self.responses.pop(ryzen.OP_SET_LIMIT)
+        self.errors[ryzen.OP_SET_LIMIT] = OSError(self.errno.ERANGE, "Numerical result out of range")
+        with self.assertRaises(ryzen.SmuError) as cm:
+            self.bridge.set_limit("ppt_slow_w", 80)
+        self.assertEqual(str(cm.exception), "Invalid value for Slow boost power (slow PPT)")
+        with self.assertRaises(ValueError) as cm:
+            self.bridge.set_limit("tdc_a", 151)
+        self.assertEqual(str(cm.exception), "Current limit (TDC) must be 20..150 A")
+
+    def test_caps_probe_once_and_cached(self):
+        self.responses[ryzen.OP_CAPS] = (ryzen.OK, ryzen.CAP_LIMITS)
+        self.assertEqual(self.bridge.caps(), ryzen.CAP_LIMITS)
+        self.assertEqual(self.bridge.caps(), ryzen.CAP_LIMITS)
+        self.assertEqual(self.calls, [(ryzen.OP_CAPS, 0, 0)])
+        self.responses[ryzen.OP_CAPS] = (ryzen.OK, ryzen.CAP_LIMITS | ryzen.CAP_PROBED)
+        self.assertEqual(self.bridge.caps(probe=True), ryzen.CAP_LIMITS | ryzen.CAP_PROBED)
+        self.bridge.caps(probe=True)
+        self.assertEqual(self.calls, [(ryzen.OP_CAPS, 0, 0), (ryzen.OP_CAPS, 1, 0)])
+
+    def test_no_tuning_without_the_opt_in_or_on_other_families(self):
+        os.unlink(self.opt_in)
+        self.assertEqual(self.bridge.caps(), 0)
+        open(self.opt_in, "w").close()
+        other = ryzen.BridgeSmu(family=ryzen.FAMILIES[(0x1A, 0x44)], path=self.dev, opt_in_path=self.opt_in)
+        other._ioctl = self.bridge._ioctl
+        self.assertEqual(other.caps(), 0)  # Fire Range: not run with this module yet
+        self.assertEqual(self.calls, [])

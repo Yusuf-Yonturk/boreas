@@ -1,12 +1,14 @@
 """Lighting controls shared by the keyboard card and the profile editor."""
 
+import random
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog, QComboBox, QHBoxLayout, QPushButton, QSizePolicy, QSlider, QWidget
 
 from ..i18n import _
 from .common import T, u, uv
-from .widgets import hline, row
+from .widgets import hint, hline, row
 
 
 KBD_ROW_HEIGHT = 46
@@ -25,9 +27,13 @@ AURA_MODES = [("static", "Static"), ("breathe", "Breathe"), ("cycle", "Color cyc
 AURA_LABELS = {**dict(AURA_MODES), "zones": "Zones", "star": "Star", "rain": "Rain", "highlight": "Highlight",
                "laser": "Laser", "ripple": "Ripple", "comet": "Comet", "flash": "Flash",
                "heatmap": "Heatmap", "gpu": "GPU mode", "battery": "Battery",
-               "keys": "Per-key colors"}
+               "keys": "Per-key colors", "ambient": "Screen colors",
+               "gradient": "Gradient", "zonetest": "Zone test"}
 AURA_ZONE_COUNT = 4
-AURA_TWO_COLORS = ("breathe",)  # the effects that use the second color
+AURA_TWO_COLORS = ("breathe", "gradient")  # the effects that use the second color
+# effects whose black color asks the keyboard for random colors (the firmware flag, as in G-Helper)
+RANDOM_FIRMWARE_MODES = ("star", "highlight", "laser", "ripple")
+RANDOM_MIN_HUE_STEP = 40  # a random pick differs this much from the color before it
 
 
 def aura_two_colors(mode, status) -> bool:
@@ -35,8 +41,26 @@ def aura_two_colors(mode, status) -> bool:
     return mode in AURA_TWO_COLORS and not (status or {}).get("aura_one_color")
 
 
-AURA_NO_COLOR = ("zones", "heatmap", "gpu", "battery", "keys")  # colors have their own controls
-AURA_NO_SPEED = ("static", "zones", "keys", "heatmap", "gpu", "battery")  # nothing moves, so no speed
+AURA_NO_COLOR = ("zones", "heatmap", "gpu", "battery", "keys", "zonetest")  # colors have their own controls
+# Screen colors keep the color button: it is the color shown until the first frame arrives
+AURA_NO_SPEED = ("static", "zones", "keys", "heatmap", "gpu", "battery", "ambient",
+                 "gradient", "zonetest")  # nothing moves, so no speed
+
+
+def firmware_random(mode, status) -> bool:
+    """Whether a black color in this effect makes the keyboard pick random colors itself."""
+    return mode in RANDOM_FIRMWARE_MODES and not (status or {}).get("aura_one_color")
+
+
+def random_hue(current: int) -> int:
+    """A hue at least RANDOM_MIN_HUE_STEP degrees from current (-1 = no hue: any)."""
+    for _try in range(20):
+        hue = random.randrange(360)
+        if current < 0 or min(abs(hue - current), 360 - abs(hue - current)) >= RANDOM_MIN_HUE_STEP:
+            return hue
+    return (max(current, 0) + 180) % 360
+
+
 AURA_SPEEDS = [("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")]
 
 
@@ -94,8 +118,18 @@ class KeyboardLighting:
         effect = QHBoxLayout()
         effect.setSpacing(u(8 if main_card else 14))
         effect.addWidget(self.aura_mode, int(main_card))
+        self.aura_random = QPushButton(_("Random"))
+        self.aura_random.setObjectName("btn")
+        self.aura_random.setFixedHeight(uv(40))
+        self.aura_random.setCursor(Qt.PointingHandCursor)
+        self.aura_random.setToolTip(_("Pick a random color"))
+        self.aura_random.clicked.connect(self.random_color)
+        effect.addWidget(self.aura_random)
         effect.addWidget(self.aura_color)
         effect.addWidget(self.aura_color2)
+        self._firmware_random = False  # the color is the black that asks the keyboard for random colors
+        self._picked_black = False     # black was picked by hand: never taken for the random colors
+        self._narrow_effect_row = bool(main_card)  # the main card has no room for Random next to two colors
         effect_controls, zone_controls = effect, zones
         if main_card:
             self.aura_keys_button = QPushButton(_("Edit..."))
@@ -118,6 +152,11 @@ class KeyboardLighting:
         for widget in (self.effect_row, hline(), self.aura_zone_row, self.aura_zone_line,
                        self.speed_row, hline(), self.brightness_row):
             lay.addWidget(widget)
+        # the keyboard card says when screen colors work; the profile editor has no capture of its own
+        self.aura_ambient_hint = None
+        if main_card:
+            self.aura_ambient_hint = hint()
+            lay.insertWidget(lay.indexOf(self.effect_row) + 1, self.aura_ambient_hint)
         self.aura_mode.activated.connect(self.set_aura)
         self.aura_speed.activated.connect(self.set_speed)
 
@@ -137,7 +176,11 @@ class KeyboardLighting:
                 self.aura_mode.setCurrentIndex(max(0, self.aura_mode.findData(mode)))
             if aura:
                 self.color = QColor(*aura["color"])
-                if profile_changed or aura["mode"] == "breathe":
+                black = list(aura["color"]) == [0, 0, 0]
+                if profile_changed or not black:
+                    self._picked_black = False
+                self._firmware_random = aura["mode"] in RANDOM_FIRMWARE_MODES and black and not self._picked_black
+                if profile_changed or aura["mode"] in AURA_TWO_COLORS:
                     self.color2 = None
                 if aura.get("color2"):
                     self.color2 = QColor(*aura["color2"])
@@ -162,19 +205,35 @@ class KeyboardLighting:
         corner = round(8 * T.get("_shape", {}).get("radius", 1.0))
         for button, color in ((self.aura_color, self.color), (self.aura_color2, self.color2 or self.color),
                               *zip(self.aura_zone_buttons, self.zone_colors)):
-            button.setStyleSheet(f"QPushButton {{ background:{color.name()}; border:1px solid rgba(0,0,0,0.15);"
+            background = color.name()
+            if button is self.aura_color and self._shows_firmware_random():
+                # the keyboard picks the colors: the swatch shows a rainbow, not black
+                background = ("qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff0000, stop:0.2 #ffff00,"
+                              " stop:0.4 #00ff00, stop:0.6 #00ffff, stop:0.8 #0000ff, stop:1 #ff00ff)")
+            button.setStyleSheet(f"QPushButton {{ background:{background}; border:1px solid rgba(0,0,0,0.15);"
                                  f" border-radius:{corner}px; padding:0; }}")
+
+    def _shows_firmware_random(self) -> bool:
+        return (self.color.getRgb()[:3] == (0, 0, 0) and not getattr(self, "_picked_black", False)
+                and firmware_random(self.aura_mode.currentData(), getattr(self, "status", None)))
 
     def _show_color2(self):
         """Only the color controls the chosen effect uses are on screen."""
         mode = self.aura_mode.currentData()
         self.aura_color.setVisible(mode not in AURA_NO_COLOR)
+        self.aura_random.setVisible(mode not in AURA_NO_COLOR and not (
+            getattr(self, "_narrow_effect_row", False) and aura_two_colors(mode, self.status)))
+        # the zone test explains itself where the effect is chosen (the card's rows stay as they are)
+        hint = _("Paints eight colors from left to right to check the zones")
+        self.aura_mode.setToolTip(hint if mode == "zonetest" else "")
         self.aura_speed.setEnabled(mode not in AURA_NO_SPEED)
         self.aura_color2.setVisible(aura_two_colors(mode, self.status))
         self.aura_zone_row.setVisible(mode == "zones")
         self.aura_zone_line.setVisible(mode == "zones")
         if self.aura_keys_button is not None:
             self.aura_keys_button.setVisible(mode == "keys")
+        if getattr(self, "aura_ambient_hint", None) is not None:
+            self.aura_ambient_hint.setVisible(mode == "ambient")
 
     def _offer_modes(self, modes):
         """The effect list is what the service says this keyboard has."""
@@ -186,6 +245,9 @@ class KeyboardLighting:
         self.aura_mode.clear()
         for m in modes:
             self.aura_mode.addItem(_(AURA_LABELS[m]), m)
+            if m == "zonetest":
+                hint = _("Paints eight colors from left to right to check the zones")
+                self.aura_mode.setItemData(self.aura_mode.count() - 1, hint, Qt.ToolTipRole)
         self.aura_mode.setCurrentIndex(max(0, self.aura_mode.findData(current)))
 
     def _color_target(self):
@@ -205,6 +267,8 @@ class KeyboardLighting:
         c = QColorDialog.getColor(self.color, self, _("Keyboard color"))
         if c.isValid() and target == self._color_target():
             self.color = c
+            self._firmware_random = False   # a black picked by hand is the user's own choice
+            self._picked_black = c.getRgb()[:3] == (0, 0, 0)
             self.settings.setValue("aura_color", c.name())
             self._paint_color()
             self.set_aura()
@@ -218,7 +282,40 @@ class KeyboardLighting:
             self._paint_color()
             self.set_aura()
 
+    def random_color(self):
+        """The firmware's own random colors in the effects that have them, else a new random hue."""
+        mode = self.aura_mode.currentData()
+        self._picked_black = False
+        if firmware_random(mode, self.status):
+            self.color = QColor(0, 0, 0)       # not saved as the swatch color: that one is kept for later
+            self._firmware_random = True
+        else:
+            self.color = QColor.fromHsv(random_hue(self.color.hsvHue()), 255, 255)
+            self._firmware_random = False
+            self.settings.setValue("aura_color", self.color.name())
+        self._paint_color()
+        self.set_aura()
+
+    def _leave_firmware_random(self, mode):
+        """Black asks for random colors only in RANDOM_FIRMWARE_MODES; elsewhere it would be a dark keyboard,
+        so another effect gets the saved swatch color back."""
+        if self._firmware_random and not firmware_random(mode, self.status):
+            saved = QColor(self.settings.value("aura_color", "#ff0000"))
+            self.color = saved if saved.isValid() and saved.getRgb()[:3] != (0, 0, 0) else QColor("#ff0000")
+            self._firmware_random = False
+            self._paint_color()
+
+    def _second_color_for(self, mode):
+        """A gradient always has two colors: without a picked one, the first turned a third of the wheel."""
+        if mode == "gradient" and self.color2 is None and aura_two_colors(mode, self.status):
+            self.color2 = QColor.fromHsv((max(self.color.hsvHue(), 0) + 120) % 360, 255, 255)
+            self._paint_color()
+
     def _shown_aura(self, mode):
+        if getattr(self, "_firmware_random", False):
+            self._leave_firmware_random(mode)
+        if mode == "gradient" and self.color2 is None:
+            self._second_color_for(mode)
         two = self.color2 if aura_two_colors(mode, self.status) else None
         return {"mode": mode, "color": list(self.color.getRgb()[:3]),
                 "color2": list(two.getRgb()[:3]) if two else None,

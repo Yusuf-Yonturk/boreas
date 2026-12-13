@@ -103,13 +103,29 @@ class CpuBoostTests(unittest.TestCase):
         hw.set_cpu_boost('disabled')
         self.assertEqual([hw.read(f) for f in files], ['3001000'] * 2)
 
+    def test_a_max_frequency_the_kernel_applies_a_moment_later_is_not_an_error(self):
+        """Boost turned back on by the CPU temperature target (kernel 6.18, G713PV, 13 Dec 2026): right after
+        the write some policies still read the base clock, a moment later all read the boost clock."""
+        files = self.max_freq_files(3001000, 5299639)
+        original = hw.read_int
+        late = {files[0]: 1}  # this policy reads the old value once after the write
+        def read_int(path):
+            if path in late and hw.read(path) == '5299639' and late[path]:
+                late[path] -= 1
+                return 3001000
+            return original(path)
+        with patch.object(hw, 'read_int', side_effect=read_int), patch.object(hw.time, 'sleep') as sleep:
+            hw.set_boost_enabled(True)
+        self.assertEqual([hw.read(f) for f in files], ['5299639'] * 2)
+        self.assertTrue(sleep.called)
+
     def test_a_max_frequency_that_cannot_be_lifted_is_reported(self):
         files = self.max_freq_files(3001000, 5299639)
         original = hw.write
         def write(path, value):
             if path != files[0]:
                 original(path, value)
-        with patch.object(hw, 'write', side_effect=write):
+        with patch.object(hw, 'write', side_effect=write), patch.object(hw.time, 'sleep'):
             with self.assertRaisesRegex(OSError, 'scaling_max_freq'):
                 hw.set_boost_enabled(True)
         self.assertEqual(hw.read(files[1]), '5299639')  # the other CPUs are still lifted

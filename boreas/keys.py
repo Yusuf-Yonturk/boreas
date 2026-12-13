@@ -18,6 +18,11 @@ RETRY_SECONDS = 3.0
 MAX_WAIT_SECONDS = 1.0
 DEBOUNCE_SECONDS = 0.5
 FAN_WAIT_SECONDS = 1.0
+KEY_FN_ESC = 465  # Fn+Esc on the N-KEY keyboard: the Fn lock key
+# Key codes per device: the N-KEY HID device and asus-nb-wmi report the same keys with swapped numbers
+# (hid-asus: ROG KEY_PROG1, Fn+F5 KEY_PROG4, Fn+F4 KEY_PROG3; asus-nb-wmi: ROG KEY_PROG3, Fn+F5 KEY_FN_F5,
+# Fn+F4 KEY_PROG4).
+CODES = {"nkey": {148: "rog", 203: "fan", 202: "aura"}, "wmi": {202: "rog", 470: "fan", 203: "aura"}}
 
 
 def device_kind(name: str) -> str | None:
@@ -34,8 +39,9 @@ def open_device(path: str) -> int:
 
 
 class Listener:
-    def __init__(self, on_key, on_poll, log, next_deadline):
+    def __init__(self, on_key, on_poll, log, next_deadline, on_device=None):
         self.on_key, self.on_poll, self.log = on_key, on_poll, log
+        self.on_device = on_device  # called with the kind when a device is (re)opened
         self.next_deadline = next_deadline
         self.stopped = threading.Event()
         self.wake_lock = threading.Lock()
@@ -89,16 +95,28 @@ class Listener:
                 except OSError as e:
                     failed = True
                     self.warn("open", e)
+                    continue
+                if self.on_device is not None:
+                    try:
+                        self.on_device(kind)
+                    except Exception as e:
+                        self.warn("device", e)
         self.next_scan = time.monotonic() + (RESCAN_SECONDS if self.devices and not failed else RETRY_SECONDS)
 
     def dispatch(self, kind: str, data: bytes) -> None:
         for _, _, event_type, code, value in INPUT_EVENT.iter_unpack(data):
             if event_type != 1 or value != 1:  # releases and autorepeat do not trigger actions
                 continue
-            rog, fan = (148, 203) if kind == "nkey" else (202, 470)
-            if code in (rog, fan):
+            if kind == "nkey" and code == KEY_FN_ESC:
                 try:
-                    self.on_key("rog" if code == rog else "fan")
+                    self.on_key("fnesc")
+                except Exception as e:
+                    self.warn("action", e)
+                continue
+            key = CODES.get(kind, {}).get(code)
+            if key is not None:
+                try:
+                    self.on_key(key)
                 except Exception as e:
                     self.warn("action", e)
 

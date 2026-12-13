@@ -53,20 +53,32 @@ Setup and hardware test limits are in [GPU backends](docs/gpu-engine.md).
 
 ## Translations
 
-All translations live in [`boreas/translations.py`](boreas/translations.py).
-Each English source text maps to a tuple of translations. The tuple follows the order in `ORDER`.
+The core languages (`ORDER`) live in [`boreas/translations.py`](boreas/translations.py).
+Each English source text maps to a tuple of translations in the order of `ORDER`.
+Every other language is one file, `boreas/locales/<code>.py`, holding `T = {English source: translation}`.
+The codes in `EXTRA` in `translations.py` are the ones merged in.
 
-- **Fix a translation:** edit the text in the tuple.
-- **Add a language:**
-  1. Add its code to `ORDER`.
-  2. Add a translation to every entry.
-  3. Add its native name to `LANGUAGES` in [`boreas/i18n.py`](boreas/i18n.py).
-  4. In `install.sh`, add it to `CODES`, to the menu under "Interface language" and to the "Choose 1-N" prompt.
-     `tests/test_i18n.py` checks these three.
-  5. If the language needs a font package, add a font hint to `case "$lang"` in `install.sh`.
+- **Fix a translation:** edit the text in the tuple, or in the language's file in `boreas/locales/`.
+  Files there start with "Machine-translated draft": a correction from a native speaker is very welcome.
+- **Add a language** (example: Italian, `it`):
+  1. `python3 tools/i18n.py export it it.json` writes every source text with an empty value, a short
+     context per text (`_context`: placeholders and the files that show it) and a glossary (`_glossary`)
+     of the names and terms to keep.
+  2. Fill in the values. Leave `_context` and `_glossary` as they are.
+  3. `python3 tools/i18n.py import it it.json` writes `boreas/locales/it.py` and checks it.
+  4. `python3 tools/i18n.py check it` until it reports 0 errors. It checks the full key set, the placeholders,
+     empty values, leading and trailing spaces, words that mix alphabets (a Cyrillic letter in a Latin word),
+     long dashes and Unicode arrows. A translation over 2.5 times the source length is only a warning.
+  5. Add the code to `EXTRA` in `boreas/translations.py`. If the code is new, add its native name to `NAMES`
+     in [`boreas/i18n.py`](boreas/i18n.py); a locale name that means it under another code goes in `ALIASES`.
+     The window menus, Settings and the `install.sh` menu pick it up from there.
+  6. If the language needs a font package, add a font hint to `case "$lang"` in `install.sh` and a row to the
+     font table in [docs/install.md](docs/install.md#language-and-fonts). If Qt's own catalog has another
+     name, add it to `QT_CATALOGS` in `boreas/gui/app.py`.
 - Keep placeholders such as `{name}` exactly as they are.
 
-`tests/test_i18n.py` fails if a text is missing in any language or a placeholder is broken.
+`tests/test_i18n.py` fails if a text is missing in any language, a placeholder is broken, or a file listed in
+`EXTRA` fails the checks above.
 
 ## Publishing a release
 

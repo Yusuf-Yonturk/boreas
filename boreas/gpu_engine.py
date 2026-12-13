@@ -37,7 +37,8 @@ def backend():
     if env == "ebpf":
         return "cardwire"
     value = env if env is not None else _config_backend
-    return value if value in ("firmware", "cardwire") else "firmware"
+    # "pci": opt-in Eco by removing the dGPU from the PCI bus (gpu.set_eco_pci), no engine client.
+    return value if value in ("firmware", "cardwire", "pci") else "firmware"
 
 
 def selected():
