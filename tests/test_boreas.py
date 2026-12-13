@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import errno
+import io
 import json
 import os
 import shutil
@@ -82,6 +83,7 @@ def build_tree():
         "ppt_pl3_fppt": (65, 65, 130, None), "nv_dynamic_boost": (25, 5, 25, None),
         "nv_temp_target": (87, 75, 87, None), "panel_overdrive": (1, None, None, "0;1"),
         "dgpu_disable": (0, None, None, "0;1"), "gpu_mux_mode": (1, None, None, "0;1"),
+        "boot_sound": (0, None, None, "0;1"),
     }
     for name, (cur, lo, hi, poss) in attrs.items():
         put(f"{ARM}/{name}/current_value", cur)
@@ -110,6 +112,10 @@ def build_tree():
     put(b + "/capacity", 76)
     put(b + "/status", "Charging")
     put(b + "/charge_control_end_threshold", 80)
+    put(b + "/energy_full", 50000000)          # 50.0 Wh now, 60.0 Wh when new
+    put(b + "/energy_full_design", 60000000)
+    put(b + "/energy_now", 38000000)
+    put(b + "/cycle_count", 0)                 # ASUS firmware often reports 0
     put(R + "/sys/class/power_supply/ADP0/type", "Mains")
     put(R + "/sys/class/power_supply/ADP0/online", 1)
     put(R + hw.KBD_LED + "/brightness", 3)
@@ -128,6 +134,54 @@ def build_tree():
     put(R + "/dev/hidraw1", "")
     put(R + ryzen.CPUINFO, "processor\t: 0\nvendor_id\t: AuthenticAMD\ncpu family\t: 25\n"
         "model\t\t: 97\nmodel name\t: AMD Ryzen 9 7845HX with Radeon Graphics\n\nprocessor\t: 1\n")
+    build_devices()
+
+
+# The hardware switches as on the G713PV: the webcam on an internal USB port, the I2C touchpad (with the
+# companion Mouse node of the same HID device) and the firmware backlight.
+CAM_DEV = "/sys/devices/pci0000:00/0000:00:08.1/0000:08:00.3/usb3/3-1"
+CAM_PORT = "/sys/devices/pci0000:00/0000:00:08.1/0000:08:00.3/usb3/3-0:1.0/usb3-port1"
+EXT_DEV = "/sys/devices/pci0000:00/0000:00:08.1/0000:08:00.4/usb1/1-2"
+EXT_PORT = "/sys/devices/pci0000:00/0000:00:08.1/0000:08:00.4/usb1/1-0:1.0/usb1-port2"
+TOUCHPAD_HID = "/sys/devices/platform/AMDI0010:03/i2c-1/i2c-ASUF1204:00/0018:2808:0104.0001"
+USB_MOUSE_HID = "/sys/devices/pci0000:00/0000:00:08.1/0000:08:00.4/usb1/1-3/1-3:1.0/0003:046D:C077.0002"
+BACKLIGHT = "/sys/class/backlight/nvidia_wmi_ec_backlight"
+
+
+def link(target, name):
+    os.makedirs(os.path.dirname(R + name), exist_ok=True)
+    os.symlink(R + target, R + name)
+
+
+def usb_camera(dev, port, connect_type, interface="1.0"):
+    put(R + port + "/disable", 0)
+    put(R + port + "/connect_type", connect_type)
+    name = os.path.basename(dev)
+    put(f"{R}{dev}/{name}:{interface}/bInterfaceClass", "0e")
+    if not os.path.lexists(f"{R}/sys/bus/usb/devices/{name}"):
+        link(dev, f"/sys/bus/usb/devices/{name}")
+        link(port, f"{dev}/port")
+    link(f"{dev}/{name}:{interface}", f"/sys/bus/usb/devices/{name}:{interface}")
+
+
+def input_node(number, hid, name, properties=0, inhibited=0):
+    d = f"{hid}/input/input{number}"
+    put(R + d + "/name", name)
+    put(R + d + "/properties", properties)
+    put(R + d + "/inhibited", inhibited)
+    link(d, f"/sys/class/input/input{number}")
+    return f"/sys/class/input/input{number}"
+
+
+def build_devices():
+    usb_camera(CAM_DEV, CAM_PORT, "not used")
+    usb_camera(EXT_DEV, EXT_PORT, "hotplug")       # an external webcam: never switched
+    input_node(17, TOUCHPAD_HID, "ASUF1204:00 2808:0104 Touchpad", properties=5)
+    input_node(16, TOUCHPAD_HID, "ASUF1204:00 2808:0104 Mouse")
+    input_node(20, USB_MOUSE_HID, "Logitech USB Optical Mouse")
+    put(R + BACKLIGHT + "/brightness", 100)
+    put(R + BACKLIGHT + "/max_brightness", 100)
+    put(R + BACKLIGHT + "/type", "firmware")
 
 
 class Base(CardwireIsolation):
@@ -1946,6 +2000,70 @@ class TestCpuDetect(Base):
         pairs = {(int(f, 16), int(m, 16)) for f, m in re.findall(r"\{\s*0x([0-9A-Fa-f]+)\s*,\s*0x([0-9A-Fa-f]+)\s*,", src)}
         self.assertEqual(pairs, set(ryzen.FAMILIES))
 
+    def test_module_keeps_the_psmu_apart_and_retries_a_transient_probe(self):
+        """A PSMU that stopped answering drops only the CO caps (the MP1 ceiling stays); a probe
+        that met the BIOS lock or an unready mailbox is run again later."""
+        import re
+        with open(os.path.join(os.path.dirname(__file__), "..", "smu", "boreas_smu.c")) as f:
+            src = f.read()
+        caps = re.search(r"static u32 boreas_smu_caps\(void\)\n\{(.*?)\n\}", src, re.S).group(1)
+        self.assertRegex(caps, r"co_state > 0 && !READ_ONCE\(boreas_smu_psmu\.wedged\)\)\s*\n\s*"
+                               r"caps \|= BOREAS_SMU_CAP_CO \| BOREAS_SMU_CAP_CO_READ")
+        probe = re.search(r"static void boreas_smu_probe_co\(void\)\n\{(.*?)\n\}", src, re.S).group(1)
+        self.assertRegex(probe, r"ret == -EBUSY \|\| \(ret == -ETIMEDOUT && !boreas_smu_psmu\.wedged\)\) \{"
+                                r"\s*boreas_smu_co_state = 0;")
+
+    def test_module_retries_a_probe_the_psmu_answered_busy(self):
+        """A busy (0xfc) reply to the read-only probe is as transient as the BIOS lock."""
+        import re
+        with open(os.path.join(os.path.dirname(__file__), "..", "smu", "boreas_smu.c")) as f:
+            src = f.read()
+        probe = re.search(r"static void boreas_smu_probe_co\(void\)\n\{(.*?)\n\}", src, re.S).group(1)
+        self.assertRegex(probe, r"if \(!ret && status == BOREAS_SMU_BUSY\)\s*ret = -EBUSY;\s*/\*"
+                                r"(?:[^*]|\*(?!/))*\*/\s*if \(ret == -EBUSY ")
+        self.assertRegex(src, r"#define BOREAS_SMU_BUSY\s+0xfc")
+
+    def test_tuning_tables_match_the_kernel_module(self):
+        """Ops, caps bits, limit kinds and ranges, the CO range and the CPUs offering tuning."""
+        import re
+        src = open(os.path.join(os.path.dirname(__file__), "..", "smu", "boreas_smu.c")).read()
+        define = lambda name: int(re.search(rf"#define {name}\s+\(?(-?\w+)\)?", src).group(1), 0)
+        self.assertEqual((define("BOREAS_SMU_GET_VERSION"), define("BOREAS_SMU_SET_TCTL"),
+                          define("BOREAS_SMU_GET_CAPS"), define("BOREAS_SMU_SET_LIMIT"),
+                          define("BOREAS_SMU_SET_CO_ALL"), define("BOREAS_SMU_GET_CO")),
+                         (ryzen.OP_VERSION, ryzen.OP_SET_TCTL, ryzen.OP_CAPS, ryzen.OP_SET_LIMIT,
+                          ryzen.OP_SET_CO_ALL, ryzen.OP_GET_CO))
+        self.assertEqual((define("BOREAS_SMU_CAP_LIMITS"), define("BOREAS_SMU_CAP_CO"),
+                          define("BOREAS_SMU_CAP_CO_READ"), define("BOREAS_SMU_CAP_PROBED")),
+                         (ryzen.CAP_LIMITS, ryzen.CAP_CO, ryzen.CAP_CO_READ, ryzen.CAP_PROBED))
+        self.assertEqual((define("BOREAS_SMU_CO_MIN"), define("BOREAS_SMU_CO_MAX")), (ryzen.CO_MIN, ryzen.CO_MAX))
+        kinds = {name: int(v) for name, v in re.findall(r"BOREAS_LIMIT_(\w+) = (\d+),", src)}
+        ranges = {name: (int(lo), int(hi)) for name, lo, hi in
+                  re.findall(r"\[BOREAS_LIMIT_(\w+)\] = \{ (\d+), (\d+) \}", src)}
+        module_name = {"stapm_w": "STAPM_MW", "ppt_fast_w": "FAST_MW", "ppt_slow_w": "SLOW_MW",
+                       "stapm_time_s": "STAPM_TIME_S", "slow_time_s": "SLOW_TIME_S", "tdc_a": "TDC_MA"}
+        self.assertEqual(set(module_name), set(ryzen.LIMIT_KINDS))
+        for kind, (code, mult, lo, hi, _unit) in ryzen.LIMIT_KINDS.items():
+            name = module_name[kind]
+            self.assertEqual(kinds[name], code, kind)
+            mlo, mhi = ranges[name]
+            self.assertTrue(mlo <= lo * mult and hi * mult <= mhi, kind)  # the service stays inside
+        # group D carries the RyzenAdj Dragon Range commands (lib/api.c) and the PSMU mailbox
+        group = re.search(r"\[BOREAS_GROUP_D\] = \{(.*?)\n\t\}", src, re.S).group(1)
+        cmds = {name: int(v, 16) for name, v in re.findall(r"\[BOREAS_LIMIT_(\w+)\] = 0x(\w+)", group)}
+        self.assertEqual(cmds, {"STAPM_MW": 0x4F, "FAST_MW": 0x3E, "SLOW_MW": 0x5F,
+                                "STAPM_TIME_S": 0x4E, "SLOW_TIME_S": 0x60, "TDC_MA": 0x3C})
+        for field, value in (("psmu_command", 0x03B10524), ("psmu_response", 0x03B10570),
+                             ("psmu_argument0", 0x03B10A40), ("co_set_all_cmd", 0x07), ("co_get_cmd", 0xD5)):
+            self.assertEqual(int(re.search(rf"\.{field} = (0x\w+)", group).group(1), 16), value, field)
+        for other in "ABCE":
+            body = re.search(rf"\[BOREAS_GROUP_{other}\] = \{{(.*?)\n\t\}}", src, re.S).group(1)
+            self.assertNotIn("limit_cmd", body)
+            self.assertNotIn("psmu", body)
+        tuning_cpus = {(int(f, 16), int(m, 16)) for f, m in
+                       re.findall(r"\{\s*0x(\w+)\s*,\s*0x(\w+)\s*,\s*BOREAS_GROUP_\w\s*,\s*true\s*\}", src)}
+        self.assertEqual(tuning_cpus, {pair for pair, f in ryzen.FAMILIES.items() if f.tuning})
+
     def test_no_userspace_smu_transport(self):
         """The service reaches the SMU through the kernel bridge only; nothing opens PCI config space."""
         import inspect
@@ -1953,6 +2071,216 @@ class TestCpuDetect(Base):
         src = inspect.getsource(ryzen)
         for needle in ("/sys/bus/pci", "pwrite", "pread"):
             self.assertNotIn(needle, src)
+
+
+class _TuningBridge:
+    """The bridge as the Tuner sees it: tuning calls recorded, nothing reaches a module."""
+
+    def __init__(self, caps=ryzen.CAP_LIMITS | ryzen.CAP_CO | ryzen.CAP_CO_READ | ryzen.CAP_PROBED):
+        self.capbits = caps
+        self.calls = []
+        self.f = ryzen.FAMILIES[(0x19, 0x61)]
+        self.module_old = False
+        self.co = 0
+
+    def available(self):
+        return True
+
+    def caps(self, probe=False):
+        return self.capbits
+
+    def set_limit(self, kind, value):
+        self.calls.append(("limit", kind, value))
+
+    def set_co_all(self, value):
+        self.calls.append(("co", value))
+        self.co = value
+
+    def reset_co(self):
+        self.set_co_all(0)
+
+    def get_co(self, ccd, core):
+        return self.co if core == 0 else None
+
+
+class TestTuningDaemon(Base):
+    def _daemon(self, tuning_on=True, caps=None):
+        from boreas import tuning
+        d = daemon.Daemon(config.Config())
+        d.cfg["cpu_tuning"] = tuning_on
+        self.bridge = _TuningBridge() if caps is None else _TuningBridge(caps)
+        d.tuner = tuning.Tuner(self.bridge, state_dir=TMP + "/tuning-state")
+        shutil.rmtree(TMP + "/tuning-state", ignore_errors=True)
+        d.tuner.start()
+        return d
+
+    def test_update_mode_stores_and_applies_limits_without_a_mode_apply(self):
+        d = self._daemon()
+        d.apply_mode(hw.BALANCED)
+        self.bridge.calls.clear()
+        with patch.object(hw, "set_profile") as profile:
+            r = d.handle({"cmd": "update_mode", "mode": hw.BALANCED,
+                          "data": {"smu_limits": {"stapm_w": 70, "ppt_slow_w": 80}, "co_all": -10}})
+            profile.assert_not_called()
+        self.assertEqual(r["mode"]["smu_limits"], {"stapm_w": 70, "ppt_slow_w": 80})
+        self.assertEqual(self.bridge.calls, [("limit", "stapm_w", 70), ("limit", "ppt_slow_w", 80), ("co", -10)])
+        saved = config.Config().mode(hw.BALANCED)
+        self.assertEqual((saved["smu_limits"], saved["co_all"]), ({"stapm_w": 70, "ppt_slow_w": 80}, -10))
+        st = d.status()["tuning"]
+        self.assertEqual(st["applied"], {"stapm_w": 70, "ppt_slow_w": 80})
+        self.assertEqual((st["co"]["applied"], st["co"]["readback"]), (-10, {"ccd0": -10, "ccd1": -10}))
+
+    def test_removing_a_limit_rewrites_the_profile(self):
+        d = self._daemon()
+        d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"smu_limits": {"stapm_w": 70, "tdc_a": 100}}})
+        with patch.object(d, "apply_mode", wraps=d.apply_mode) as apply:
+            d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"smu_limits": {"stapm_w": 70}}})
+            apply.assert_called_once_with(d.cfg["mode"])
+        self.assertEqual(d.status()["tuning"]["unrestored"], {"tdc_a": 100})
+
+    def test_invalid_values_are_refused_and_nothing_is_stored(self):
+        d = self._daemon()
+        for data in ({"smu_limits": {"edc_a": 100}}, {"smu_limits": {"stapm_w": 500}},
+                     {"smu_limits": {"stapm_w": True}}, {"smu_limits": {"stapm_w": 90, "ppt_fast_w": 50}},
+                     {"co_all": -31}, {"co_all": 1}, {"co_all": True}, {"co_all": "5"}):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": data})
+        m = config.Config().mode(d.cfg["mode"])
+        self.assertEqual((m["smu_limits"], m["co_all"]), ({}, None))
+        self.assertEqual(self.bridge.calls, [])
+
+    def test_out_of_range_message_is_translated(self):
+        d = self._daemon()
+        with self.assertRaises(ValueError) as cm:
+            d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"smu_limits": {"tdc_a": 5}}})
+        self.addCleanup(i18n.set_language, i18n.current)  # other modules test in their own language
+        i18n.set_language("tr")
+        # the setting's own (translated) name and its unit, not an English short label
+        self.assertEqual(i18n.tr_msg(str(cm.exception)), "Akım sınırı (TDC) 20..150 A arasında olmalı")
+        with self.assertRaises(ValueError) as cm:
+            d.handle({"cmd": "update_mode", "mode": d.cfg["mode"],
+                      "data": {"smu_limits": {"ppt_slow_w": 200}}})
+        self.assertEqual(i18n.tr_msg(str(cm.exception)), "Orta süreli güç (yavaş PPT) 65..130 W arasında olmalı")
+        self.assertEqual(i18n.tr_msg("Could not apply CPU tuning: The SMU rejected the command (0x42)"),
+                         "CPU ayarı uygulanamadı: SMU komutu reddetti (0x42)")
+        self.assertEqual(i18n.tr_msg("Curve Optimizer offset must be -30..0"),
+                         "Curve Optimizer farkı -30..0 arasında olmalı")
+
+    def test_tuning_off_means_no_bridge_call(self):
+        d = self._daemon(tuning_on=False)
+        d.cfg.mode(hw.BALANCED).update(smu_limits={"stapm_w": 70}, co_all=-20)
+        d.apply_mode(hw.BALANCED)
+        d.tick()
+        self.assertEqual(self.bridge.calls, [])
+        self.assertFalse(os.path.exists(TMP + "/tuning-state/" + "cpu-tuning-pending"))
+        self.assertFalse(d.status()["tuning"]["enabled"])
+
+    def test_tuning_enable_on_an_unsupported_device_is_refused(self):
+        d = daemon.Daemon(config.Config())  # the real bridge: no /etc/boreas/smu in the tree
+        with patch.object(ryzen.BridgeSmu, "send", side_effect=AssertionError("SMU forbidden")):
+            with self.assertRaisesRegex(ValueError, "not supported on this device"):
+                d.handle({"cmd": "tuning_enable", "enabled": True})
+            self.assertFalse(d.cfg["cpu_tuning"])
+            self.assertEqual(d.status()["tuning"]["supported"], False)
+        with self.assertRaises(ValueError):
+            d.handle({"cmd": "tuning_enable", "enabled": "yes"})
+
+    def test_old_module_is_named(self):
+        d = self._daemon(tuning_on=False, caps=0)
+        self.bridge.module_old = True
+        with self.assertRaisesRegex(ValueError, "older than this Boreas"):
+            d.handle({"cmd": "tuning_enable", "enabled": True})
+
+    def test_enable_applies_and_disable_releases(self):
+        d = self._daemon(tuning_on=False)
+        d.cfg.mode(d.cfg["mode"]).update(smu_limits={"stapm_w": 70}, co_all=-20)
+        d.handle({"cmd": "tuning_enable", "enabled": True})
+        self.assertTrue(config.Config()["cpu_tuning"])
+        self.assertEqual(self.bridge.calls, [("limit", "stapm_w", 70), ("co", -20)])
+        self.bridge.calls.clear()
+        with patch.object(d, "apply_mode", wraps=d.apply_mode) as apply:
+            d.handle({"cmd": "tuning_enable", "enabled": False})
+            apply.assert_called_once_with(d.cfg["mode"])  # the profile write gives the limits back
+        self.assertEqual(self.bridge.calls, [("co", 0)])
+        self.assertFalse(config.Config()["cpu_tuning"])
+
+    def test_apply_mode_writes_tuning_after_the_ceiling(self):
+        d = self._daemon()
+        d.cfg.mode(hw.BALANCED).update(power_apply=True, ppt={"ppt_pl1_spl": 60}, smu_limits={"stapm_w": 70})
+        order = []
+        real_set_attr = hw.set_attr
+        with patch.object(hw, "set_attr", side_effect=lambda n, v: order.append(("ppt", n)) or real_set_attr(n, v)), \
+                patch.object(d, "apply_cpu_temp", side_effect=lambda *a: order.append(("ceiling",))), \
+                patch.object(d.tuner, "apply", wraps=d.tuner.apply,
+                             side_effect=None) as tuner_apply:
+            tuner_apply.side_effect = lambda *a: order.append(("tuning",)) or False
+            d.apply_mode(hw.BALANCED)
+        self.assertIn(("ppt", "ppt_pl1_spl"), order)
+        self.assertLess(order.index(("ppt", "ppt_pl1_spl")), order.index(("ceiling",)))
+        self.assertEqual(order[-1], ("tuning",))
+
+    def test_status_shape(self):
+        d = self._daemon()
+        st = d.status()["tuning"]
+        self.assertEqual(set(st), {"supported", "enabled", "family", "caps", "module_old", "limits", "applied",
+                                   "unrestored", "error", "suspended", "co"})
+        self.assertEqual(st["limits"]["stapm_w"], {"min": 30, "max": 130, "unit": "W"})
+        self.assertEqual(st["limits"]["ppt_slow_w"], {"min": 65, "max": 130, "unit": "W"})
+        self.assertEqual(st["caps"], ["limits", "co"])
+        self.assertEqual(set(st["co"]), {"supported", "probed", "min", "max", "applied", "readback", "stable",
+                                         "pending_seconds"})
+
+    def test_shutdown_puts_the_offset_back(self):
+        d = self._daemon()
+        d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"co_all": -15}})
+        self.bridge.calls.clear()
+        d.shutdown()
+        self.assertEqual(self.bridge.calls, [("co", 0)])
+
+    def test_resume_after_a_pause(self):
+        d = self._daemon()
+        d.cfg.mode(d.cfg["mode"])["co_all"] = -15
+        d.tuner.suspended = "paused"
+        d.apply_mode(d.cfg["mode"])
+        self.assertEqual(self.bridge.calls, [])
+        d.handle({"cmd": "tuning_resume"})
+        self.assertEqual(self.bridge.calls, [("co", -15)])
+        self.assertEqual(d.status()["tuning"]["suspended"], "")
+
+    def test_hand_edited_config_is_sanitized(self):
+        path = config.Config().path
+        data = json.loads(json.dumps(config.DEFAULT))
+        data["cpu_tuning"] = "on"
+        data["modes"]["0"].update(co_all=-99, smu_limits={"stapm_w": 70, "tdc_a": "big"})
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(data, f)
+        c = config.Config()
+        self.assertIs(c["cpu_tuning"], False)
+        self.assertEqual((c.mode(0)["co_all"], c.mode(0)["smu_limits"]), (None, {"stapm_w": 70}))
+
+    def test_cli_commands(self):
+        sent = []
+        def fake(cmd, **kw):
+            sent.append((cmd, kw))
+            if cmd == "status":
+                return {"mode": 1}
+            if cmd == "get_mode":
+                return {"mode": {"smu_limits": {"stapm_w": 70}}}
+            return {}
+        with patch.object(client, "call", side_effect=fake):
+            self.assertEqual(client.main(["tuning", "on"]), 0)
+            self.assertEqual(client.main(["smu-limit", "tdc_a", "100"]), 0)
+            self.assertEqual(client.main(["smu-limit", "stapm_w", "default"]), 0)
+            self.assertEqual(client.main(["co", "-12"]), 0)
+            self.assertEqual(client.main(["co", "default"]), 0)
+            self.assertEqual(client.main(["tuning", "resume"]), 0)
+            self.assertEqual(client.main(["smu-limit", "edc_a", "1"]), 2)
+        updates = [kw["data"] for cmd, kw in sent if cmd == "update_mode"]
+        self.assertEqual(updates, [{"smu_limits": {"stapm_w": 70, "tdc_a": 100}}, {"smu_limits": {}},
+                                   {"co_all": -12}, {"co_all": None}])
+        self.assertIn(("tuning_enable", {"enabled": True}), sent)
+        self.assertIn(("tuning_resume", {}), sent)
 
 
 class TestThermalDaemon(Base):
@@ -2668,15 +2996,18 @@ class TestKeyboardProfileConfig(Base):
         bad_names = (None, 1, [], {}, "", " ", "UPPER.exe", "game ", " game", "a/b", "a\\b", "a\0b", "x" * 65,
                      "a\nb", "a\tb", "a\u202eb", "a\x7fb", "a\u200bb")
         bindings = [None, [], "bad"] + [{"match": m, "profile": "1"} for m in bad_names]
-        bindings += [{"match": "game", "profile": p} for p in (None, [], {}, 1, "2")]
+        # a missing or unknown profile no longer drops the binding: it keeps the entry with profile None
+        bindings += [{"match": f"open{i}", "profile": p} for i, p in enumerate((None, [], {}, 1, "2"))]
         bindings += [{"match": "game", "profile": "1"}, {"match": "game", "profile": "1"},
                      {"match": "x" * 64, "profile": "1"}]
         self.assertEqual(self.clean({"1": self.profile()}, bindings)["game_profiles"],
-                         [{"match": "game", "profile": "1"}, {"match": "x" * 64, "profile": "1"}])
+                         [{"match": f"open{i}", "profile": None, "mode": None} for i in range(5)]
+                         + [{"match": "game", "profile": "1", "mode": None},
+                            {"match": "x" * 64, "profile": "1", "mode": None}])
 
     def test_profile_and_binding_limits_count_only_valid_entries(self):
         profiles = {"0": self.profile(), **{str(i): self.profile() for i in range(1, 23)}}
-        bindings = [{"match": "missing", "profile": "21"}, {}]
+        bindings = [{"match": "Missing", "profile": "21"}, {}]
         bindings += [{"match": f"game{i}", "profile": "1"} for i in range(53)]
         data = self.clean(profiles, bindings)
         self.assertEqual(len(data["kbd_profiles"]), config.MAX_KBD_PROFILES)
@@ -2720,7 +3051,7 @@ class TestGames(unittest.TestCase):
         proc.start()
         self.addCleanup(proc.stop)
 
-    def process(self, pid, comm="game", argv=("/usr/bin/game",), exe=None, uid=1000):
+    def process(self, pid, comm="game", argv=("/usr/bin/game",), exe=None, uid=1000, environ=None, start=None):
         path = os.path.join(self.tmp.name, str(pid))
         put(path + "/comm", comm)
         put(path + "/status", f"Name:\t{comm}\nUid:\t{uid}\t0\t0\t0")
@@ -2728,6 +3059,11 @@ class TestGames(unittest.TestCase):
             f.write(("\0".join(argv) + ("\0" if argv else "")).encode())
         if exe is not None:
             os.symlink(exe, path + "/exe")
+        if environ is not None:
+            with open(path + "/environ", "wb") as f:
+                f.write(environ)
+        if start is not None:
+            put(path + "/stat", f"{pid} ({comm}) S " + " ".join(["0"] * 18) + f" {start} 0 0")
         return path
 
     def test_process_names_cover_comm_exe_argv0_and_all_windows_exes(self):
@@ -3000,7 +3336,8 @@ class TestAuraZonesAndFollow(Base):
         self.assertFalse(aura.tuf_available())
         self.assertEqual(aura.tuf_line("breathe", (1, 2, 3), "fast"), "1 1 1 2 3 2")
         self.assertEqual(aura.tuf_line("strobe", (255, 0, 0), keep=False), "0 10 255 0 0 1")
-        self.assertEqual(aura.modes_for(aura.TUF), ["static", "breathe", "cycle", "strobe", *aura.FOLLOW_MODES])
+        self.assertEqual(aura.modes_for(aura.TUF), ["static", "breathe", "cycle", "strobe", aura.AMBIENT,
+                                                   *aura.FOLLOW_MODES])
         self.tuf_only()
         self.assertIsNone(aura.find_device())
         self.assertTrue(aura.available())
@@ -3561,7 +3898,7 @@ class TestKeyboardProfilesDaemon(Base):
         self.assertEqual(restarted.cfg["kbd_profile_active"], first)
         self.assertEqual(restarted.status()["kbd_profile_active"], first)
 
-    def test_no_profile_saves_selection_and_leaves_a_running_game_alone(self):
+    def test_no_profile_saves_selection_and_wins_over_a_running_game(self):
         for game in (False, True):
             with self.subTest(game=game):
                 d = self.game()[0] if game else self.make()
@@ -3574,14 +3911,16 @@ class TestKeyboardProfilesDaemon(Base):
                 self.assertEqual(d.cfg.data, {**before, "kbd_profile_active": None})
                 self.assertEqual(config.Config().data, d.cfg.data)
                 self.assertIsNone(d.status()["kbd_profile_active"])
-                self.assertEqual(d.game_active, active)
-                self.assertEqual(d.effective_aura(), effective)
-                if game:                      # this one never had a profile selected: nothing to go back from
-                    apply.assert_not_called()
-                    brightness.assert_not_called()
-                else:                         # unchanged since the profile was made: the same lighting again
-                    apply.assert_called_once_with(before["aura"])
-                    brightness.assert_called_once_with(before["kbd_brightness"])
+                # unchanged since the profile was made: the same lighting again, also over a game's profile
+                apply.assert_called_once_with(before["aura"])
+                brightness.assert_called_once_with(before["kbd_brightness"])
+                if game:                      # the explicit choice overrides the game's lighting until it exits
+                    self.assertEqual(d.game_active, {**active, "overridden": True})
+                    self.assertFalse(d.game_lighting_shown())
+                    self.assertEqual(d.effective_aura(), before["aura"])
+                else:
+                    self.assertEqual(d.game_active, active)
+                    self.assertEqual(d.effective_aura(), effective)
 
     def test_active_profile_autosaves_aura_colors_speed_zones_and_brightness(self):
         d = self.make()
@@ -3674,7 +4013,7 @@ class TestKeyboardProfilesDaemon(Base):
         d.handle({"cmd": "set_kbd", "brightness": 2})
         self.assertEqual(d.cfg["kbd_profiles"][key]["aura"], d.effective_aura())
         self.assertEqual(d.cfg["kbd_profiles"][key]["brightness"], d.effective_brightness())
-        self.assertEqual(d.status()["game_active"], {"match": "game.exe", "profile": key})
+        self.assertEqual(d.status()["game_active"], {"match": "game.exe", "profile": key, "mode": None})
         self.assertTrue(d.game_active["overridden"])
         d.aura_shown = None
         with patch.object(aura, "show") as show:
@@ -3739,16 +4078,16 @@ class TestKeyboardProfilesDaemon(Base):
         self.assertEqual(original["aura"]["color"][0], 1)
         self.assertEqual(d.cfg["aura"]["color"][0], 1)
 
-    def test_duplicate_during_game_preserves_game_until_exit(self):
+    def test_duplicate_during_game_wins_over_the_game_lighting_until_exit(self):
         d, game_key = self.game()
         key = self.save(d, "Persistent")
         d.cfg["kbd_profiles"][key]["brightness"] = None
         with patch.object(d, "apply_aura") as apply, patch.object(hw, "set_kbd_brightness") as brightness:
             new_key = d.handle({"cmd": "kbd_profile_duplicate", "id": key, "name": "Copy"})["id"]
         self.assertEqual(d.cfg["kbd_profile_active"], new_key)
-        self.assertEqual(d.game_active, {"match": "game.exe", "profile": game_key})
-        self.assertEqual(d.effective_aura(), d.cfg["kbd_profiles"][game_key]["aura"])
-        apply.assert_not_called()
+        self.assertEqual(d.game_active, {"match": "game.exe", "profile": game_key, "overridden": True})
+        self.assertEqual(d.effective_aura(), d.cfg["kbd_profiles"][new_key]["aura"])
+        apply.assert_called_once_with(d.cfg["kbd_profiles"][new_key]["aura"])
         brightness.assert_not_called()
         self.assertEqual(config.Config()["kbd_profiles"][new_key]["brightness"], None)
         d.follow_game(None)
@@ -3988,7 +4327,7 @@ class TestKeyboardProfilesDaemon(Base):
                 with self.subTest(cmd=cmd, id=bad), self.assertRaisesRegex(ValueError, "^Unknown keyboard profile$"):
                     d.handle({"cmd": cmd, "id": bad})
 
-    def test_delete_removes_only_its_profiles_and_bindings(self):
+    def test_delete_removes_its_profile_and_unsets_it_in_bindings(self):
         d = self.make()
         first, second = self.save(d), self.save(d, "Other")
         for match, key in (("first", first), ("another", first), ("second", second)):
@@ -3996,7 +4335,9 @@ class TestKeyboardProfilesDaemon(Base):
         d.handle({"cmd": "kbd_profile_delete", "id": first})
         loaded = config.Config()
         self.assertEqual(list(loaded["kbd_profiles"]), [second])
-        self.assertEqual(loaded["game_profiles"], [{"match": "second", "profile": second}])
+        self.assertEqual(loaded["game_profiles"], [{"match": "first", "profile": None, "mode": None},
+                                                   {"match": "another", "profile": None, "mode": None},
+                                                   {"match": "second", "profile": second, "mode": None}])
 
     def test_bind_normalizes_paths_replaces_in_place_and_saves(self):
         d = self.make()
@@ -4004,8 +4345,9 @@ class TestKeyboardProfilesDaemon(Base):
         d.handle({"cmd": "game_bind", "match": r"  C:\Games\Some Game.EXE  ", "profile": first})
         d.handle({"cmd": "game_bind", "match": "/games/Native", "profile": first})
         d.handle({"cmd": "game_bind", "match": "SOME GAME.exe", "profile": second})
-        self.assertEqual(config.Config()["game_profiles"], [{"match": "some game.exe", "profile": second},
-                                                            {"match": "native", "profile": first}])
+        self.assertEqual(config.Config()["game_profiles"],
+                         [{"match": "some game.exe", "profile": second, "mode": None},
+                          {"match": "native", "profile": first, "mode": None}])
 
     def test_bind_and_unbind_reject_invalid_executable_names(self):
         d = self.make()
@@ -4019,7 +4361,7 @@ class TestKeyboardProfilesDaemon(Base):
     def test_bind_rejects_missing_profile_and_enforces_limit(self):
         d = self.make()
         key = self.save(d)
-        for bad in (None, [], {}, 1, "99"):
+        for bad in ([], {}, 1, "99"):      # None is valid now: the binding then follows the game default
             with self.subTest(profile=bad), self.assertRaisesRegex(ValueError, "^Unknown keyboard profile$"):
                 d.handle({"cmd": "game_bind", "match": "game", "profile": bad})
         for i in range(config.MAX_GAME_PROFILES):
@@ -4134,8 +4476,8 @@ class TestKeyboardProfilesDaemon(Base):
         status = d.handle({"cmd": "status"})
         self.assertEqual(status["kbd_profiles"], [{"id": k, "name": "Game", "brightness": 1, "mode": "static"}
                                                   for k in ("1", "2", "10")])
-        self.assertEqual(status["game_profiles"], [{"match": "game.exe", "profile": key}])
-        self.assertEqual(status["game_active"], {"match": "game.exe", "profile": key})
+        self.assertEqual(status["game_profiles"], [{"match": "game.exe", "profile": key, "mode": None}])
+        self.assertEqual(status["game_active"], {"match": "game.exe", "profile": key, "mode": None})
         self.assertEqual(status["aura"], d.cfg["aura"])
         status["game_active"]["profile"] = "missing"
         status["game_profiles"].clear()
@@ -4206,28 +4548,43 @@ class TestKeyboardProfilesDaemon(Base):
         d.apply_extras()
         self.assertEqual(hw.kbd_brightness()[0], 3)
 
-    def test_applying_persistent_profile_during_game_saves_without_interrupting_game(self):
+    def test_applying_a_profile_during_game_writes_it_now_and_keeps_it_after_the_game(self):
         d, key = self.game()
         other = self.save(d, "Persistent")
-        active = dict(d.game_active)
-        with patch.object(d, "apply_aura", wraps=d.apply_aura) as apply, \
-                patch.object(hw, "set_kbd_brightness", wraps=hw.set_kbd_brightness) as brightness:
+        d.cfg["kbd_profiles"][other]["aura"] = {"mode": "static", "color": [9, 8, 7]}
+        d.cfg["kbd_profiles"][other]["brightness"] = 2
+        self.assertTrue(d.game_lighting_shown())
+        with patch.object(aura, "apply") as write:
             d.handle({"cmd": "kbd_profile_apply", "id": other})
-        apply.assert_not_called()
-        brightness.assert_not_called()
-        self.assertEqual(d.game_active, active)
-        self.assertEqual(d.handle({"cmd": "status"})["game_active"], active)
-        self.assertEqual(d.effective_aura(), d.cfg["kbd_profiles"][key]["aura"])
-        self.assertEqual(d.effective_brightness(), 1)
+        self.assertEqual(write.call_args.args[1], (9, 8, 7))             # the keyboard shows the choice now
+        self.assertEqual(hw.kbd_brightness()[0], 2)
+        self.assertFalse(d.game_lighting_shown())
+        self.assertEqual(d.status()["game_active"], {"match": "game.exe", "profile": key, "mode": None})
+        self.assertEqual(d.effective_aura(), d.cfg["kbd_profiles"][other]["aura"])
+        self.assertEqual(d.effective_brightness(), 2)
         self.assertEqual(config.Config()["aura"], d.cfg["kbd_profiles"][other]["aura"])
-        self.assertEqual(hw.kbd_brightness()[0], 1)
         with patch.object(d, "apply_aura") as apply:
-            d.follow_game("game.exe")
+            d.follow_game("game.exe")                                    # the same game is not applied again
         apply.assert_not_called()
-        d.follow_game(None)
-        self.assertEqual(hw.kbd_brightness()[0], 3)
+        with patch.object(aura, "apply") as write:
+            d.follow_game(None)
+        self.assertEqual(write.call_args.args[1], (9, 8, 7))             # the chosen profile stays
+        self.assertEqual(hw.kbd_brightness()[0], 2)
         self.assertEqual(d.effective_aura(), d.cfg["kbd_profiles"][other]["aura"])
         self.assertIsNone(d.game_active)
+
+    def test_applying_a_second_profile_over_an_overridden_game_refreshes_the_override(self):
+        d, key = self.game()
+        first, second = self.save(d, "First"), self.save(d, "Second")
+        d.cfg["kbd_profiles"][second]["aura"] = {"mode": "static", "color": [4, 4, 4]}
+        d.handle({"cmd": "kbd_profile_apply", "id": first})
+        with patch.object(d, "apply_aura") as apply:
+            d.handle({"cmd": "kbd_profile_apply", "id": second})
+        apply.assert_called_once_with({"mode": "static", "color": [4, 4, 4]})
+        self.assertEqual(d.effective_aura(), {"mode": "static", "color": [4, 4, 4]})
+        self.assertEqual(d.game_override[0], {"mode": "static", "color": [4, 4, 4]})
+        d.follow_game(None)
+        self.assertEqual(d.effective_aura(), {"mode": "static", "color": [4, 4, 4]})
 
     def test_save_during_game_snapshots_persistent_lighting(self):
         d, _ = self.game()
@@ -4249,21 +4606,6 @@ class TestKeyboardProfilesDaemon(Base):
                             "cmd": cmd, "id": self.save(d, "Persistent")}
                     with patch.object(aura, "apply") as static, patch.object(aura, "show") as show:
                         d.handle(request)
-                        if cmd == "kbd_profile_apply":
-                            expected = d.cfg["kbd_profiles"][key]["aura"]
-                            self.assertEqual(d.effective_aura(), expected)
-                            self.assertEqual(d.effective_brightness(), 1)
-                            static.assert_not_called()
-                            show.assert_not_called()
-                            d.aura_shown = None
-                            d.tick()
-                            self.assertEqual(show.call_count, 0 if expected["mode"] == "static" else 1)
-                            with patch.object(d, "apply_aura") as apply:
-                                d.apply_extras()
-                            apply.assert_called_once_with(expected, keep=False)
-                            d.follow_game(None)
-                            self.assertEqual(d.effective_aura()["mode"], mode)
-                            continue
                         self.assertEqual(d.effective_aura()["mode"], mode)
                         self.assertEqual(d.effective_brightness(), d.cfg["kbd_brightness"])
                         self.assertEqual(hw.kbd_brightness()[0], d.cfg["kbd_brightness"])
@@ -4280,7 +4622,7 @@ class TestKeyboardProfilesDaemon(Base):
                         d.apply_extras()
                     apply.assert_called_once_with(d.cfg["aura"], keep=True)
                     self.assertEqual(d.handle({"cmd": "status"})["game_active"],
-                                     {"match": "game.exe", "profile": key})
+                                     {"match": "game.exe", "profile": key, "mode": None})
 
     def test_override_is_per_active_game_and_clears_on_exit(self):
         d, key = self.game(mode="heatmap")
@@ -4300,15 +4642,15 @@ class TestKeyboardProfilesDaemon(Base):
         self.assertEqual(d.effective_aura()["mode"], "heatmap")
         self.assertEqual(d.effective_brightness(), 1)
 
-    def test_apply_profile_without_brightness_during_game_defers_until_exit(self):
+    def test_apply_profile_without_brightness_during_game_overrides_the_color_only(self):
         d, game_key = self.game()
         key = self.save(d, "Persistent")
         d.cfg["kbd_profiles"][key]["brightness"] = None
         d.handle({"cmd": "kbd_profile_apply", "id": key})
-        self.assertEqual(hw.kbd_brightness()[0], 1)
-        self.assertEqual(d.effective_brightness(), 1)
+        self.assertEqual(hw.kbd_brightness()[0], 1)            # no brightness in the profile: untouched
         self.assertEqual(d.cfg["kbd_brightness"], 3)
-        self.assertEqual(d.effective_aura(), d.cfg["kbd_profiles"][game_key]["aura"])
+        self.assertEqual(d.effective_aura(), d.cfg["kbd_profiles"][key]["aura"])
+        self.assertFalse(d.game_lighting_shown())
         d.follow_game(None)
         self.assertEqual(hw.kbd_brightness()[0], 3)
         self.assertEqual(d.effective_brightness(), 3)
@@ -4370,7 +4712,7 @@ class TestKeyboardProfilesDaemon(Base):
         self.assertIsNone(d.game_active)
         loaded = config.Config()
         self.assertEqual(loaded["kbd_profiles"], {})
-        self.assertEqual(loaded["game_profiles"], [])
+        self.assertEqual(loaded["game_profiles"], [{"match": "game.exe", "profile": None, "mode": None}])
 
     def test_unbind_active_game_restores_persistent_lighting(self):
         d, _ = self.game()
@@ -4380,14 +4722,14 @@ class TestKeyboardProfilesDaemon(Base):
         self.assertIsNone(d.game_active)
         self.assertEqual(hw.kbd_brightness()[0], 3)
 
-    def test_binding_change_is_applied_on_next_scan(self):
+    def test_binding_change_of_the_running_game_is_applied_at_once(self):
         d, _ = self.game()
         key = self.save(d, "New")
         with patch.object(d, "apply_aura") as apply:
             d.handle({"cmd": "game_bind", "match": "game.exe", "profile": key})
-            apply.assert_not_called()
-            d.follow_game("game.exe")
-        apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"], keep=False)
+            apply.assert_called_once_with(d.cfg["kbd_profiles"][key]["aura"], keep=False)   # before any scan
+            d.follow_game("game.exe")      # the next scan finds nothing left to do
+        apply.assert_called_once()
         self.assertEqual(d.game_active["profile"], key)
 
     def test_restore_skips_absent_persistent_lighting_and_brightness(self):
@@ -4455,13 +4797,1218 @@ class TestKeyboardProfilesDaemon(Base):
         replacement = self.save(d, "Replacement")
 
         def scan(matches):
-            d.handle({"cmd": "game_bind", "match": "game.exe", "profile": replacement})
+            # edited behind the command path (which now applies a change of the running game at once)
+            d.cfg["game_profiles"] = [{"match": "game.exe", "profile": replacement, "mode": None}]
             return "game.exe"
 
         with patch.object(games, "scan", side_effect=scan), patch.object(d, "follow_game") as follow:
             self.watch_steps(d, 1)
         follow.assert_not_called()
         self.assertEqual(d.game_active["profile"], key)
+
+
+class TestBatteryDetails(Base):
+    BAT = R + "/sys/class/power_supply/BAT0"
+
+    def use_charge_files(self, voltage=15000000):
+        for name in ("energy_full", "energy_full_design", "energy_now"):
+            os.remove(f"{self.BAT}/{name}")
+        put(self.BAT + "/charge_full", 4000000)
+        put(self.BAT + "/charge_full_design", 5000000)
+        put(self.BAT + "/charge_now", 2000000)
+        if voltage is not None:
+            put(self.BAT + "/voltage_min_design", voltage)
+
+    def test_energy_files_give_health_and_watt_hours(self):
+        info = hw.battery_info()
+        self.assertEqual((info["health"], info["energy_full_wh"], info["energy_design_wh"]), (83, 50.0, 60.0))
+        self.assertEqual((info["capacity"], info["status"], info["limit"]), (76, "Charging", 80))
+        self.assertIsNone(info["power_w"])
+        self.assertIsNone(info["minutes_left"])
+
+    def test_cycle_count_zero_is_unknown_and_a_positive_count_is_an_int(self):
+        self.assertIsNone(hw.battery_info()["cycles"])
+        put(self.BAT + "/cycle_count", 212)
+        self.assertEqual(hw.battery_info()["cycles"], 212)
+        put(self.BAT + "/cycle_count", "n/a")
+        self.assertIsNone(hw.battery_info()["cycles"])
+        os.remove(self.BAT + "/cycle_count")
+        self.assertIsNone(hw.battery_info()["cycles"])
+
+    def test_minutes_left_only_while_discharging_with_a_drain(self):
+        put(self.BAT + "/power_now", 19000000)             # 19 W from 38 Wh: two hours
+        self.assertIsNone(hw.battery_info()["minutes_left"])            # Charging
+        put(self.BAT + "/status", "Discharging")
+        info = hw.battery_info()
+        self.assertEqual((info["minutes_left"], info["power_w"]), (120, 19.0))
+        for drain in (0, -5, "x"):
+            put(self.BAT + "/power_now", drain)
+            self.assertIsNone(hw.battery_info()["minutes_left"], drain)
+        os.remove(self.BAT + "/power_now")
+        self.assertIsNone(hw.battery_info()["minutes_left"])
+        put(self.BAT + "/power_now", 19000000)
+        os.remove(self.BAT + "/energy_now")
+        self.assertIsNone(hw.battery_info()["minutes_left"])
+
+    def test_charge_files_are_the_fallback_and_need_the_design_voltage_for_watt_hours(self):
+        self.use_charge_files()
+        put(self.BAT + "/status", "Discharging")
+        put(self.BAT + "/current_now", 1000000)             # 1 A from 2 Ah: two hours
+        info = hw.battery_info()
+        self.assertEqual((info["health"], info["energy_full_wh"], info["energy_design_wh"]), (80, 60.0, 75.0))
+        self.assertEqual(info["minutes_left"], 120)
+        os.remove(self.BAT + "/voltage_min_design")
+        info = hw.battery_info()
+        self.assertEqual((info["health"], info["energy_full_wh"], info["energy_design_wh"]), (80, None, None))
+        self.assertEqual(info["minutes_left"], 120)
+
+    def test_energy_files_win_over_charge_files(self):
+        put(self.BAT + "/charge_full", 1)
+        put(self.BAT + "/charge_full_design", 100)
+        self.assertEqual(hw.battery_info()["health"], 83)
+
+    def test_missing_or_unreadable_files_give_none_and_never_raise(self):
+        for name in ("energy_full", "energy_full_design", "energy_now"):
+            os.remove(f"{self.BAT}/{name}")
+        info = hw.battery_info()
+        self.assertEqual({k: info[k] for k in ("health", "energy_full_wh", "energy_design_wh", "minutes_left")},
+                         dict.fromkeys(("health", "energy_full_wh", "energy_design_wh", "minutes_left")))
+        self.assertEqual(info["capacity"], 76)
+        put(self.BAT + "/energy_full", "garbage")
+        put(self.BAT + "/energy_full_design", 60000000)
+        self.assertIsNone(hw.battery_info()["health"])
+        put(self.BAT + "/energy_full", 50000000)
+        put(self.BAT + "/energy_full_design", 0)
+        info = hw.battery_info()
+        self.assertEqual((info["health"], info["energy_design_wh"]), (None, 0.0))
+
+    def test_health_is_clamped_to_zero_and_one_hundred(self):
+        put(self.BAT + "/energy_full", 70000000)
+        self.assertEqual(hw.battery_info()["health"], 100)
+        put(self.BAT + "/energy_full", 0)
+        self.assertEqual(hw.battery_info()["health"], 0)
+
+    def test_no_battery_is_an_empty_answer(self):
+        shutil.rmtree(self.BAT)
+        self.assertEqual(hw.battery_info(), {})
+
+
+class TestGameRules(unittest.TestCase):
+    """Reserved matches: @any, @steam:<id>, @path:<program>."""
+
+    process = TestGames.process
+
+    def setUp(self):
+        TestGames.setUp(self)
+        games._env_cache.clear()
+        self.addCleanup(games._env_cache.clear)
+
+    @staticmethod
+    def env(**values):
+        return b"".join(f"{k}={v}".encode() + b"\0" for k, v in values.items())
+
+    def test_any_matches_processes_a_launcher_marked(self):
+        cases = ({"SteamAppId": "730"}, {"HEROIC_APP_NAME": "abc"}, {"LUTRIS_GAME_UUID": "u-1"},
+                 {"STEAM_COMPAT_DATA_PATH": "/home/p/.steam/steamapps/compatdata/730"},
+                 {"SteamAppId": "0", "SteamGameId": "heroic-abc"})
+        for values in cases:
+            with self.subTest(values=values):
+                games._env_cache.clear()
+                path = self.process(1, comm="game", environ=b"PATH=/usr/bin\0" + self.env(**values))
+                self.assertEqual(games.scan(["@any"]), "@any")
+                shutil.rmtree(path)
+
+    def test_any_needs_a_mark(self):
+        self.process(1, comm="game", environ=self.env(SteamAppId="0", HOME="/home/p"))
+        self.process(2, comm="other", environ=self.env(SteamGameId="", SteamAppId=""))
+        self.process(3, comm="plain")
+        self.assertIsNone(games.scan(["@any", "@steam:0"]))
+
+    def test_launchers_and_wine_helpers_are_not_games(self):
+        for pid, comm in enumerate(("steamwebhelper", "wineserver", "steam", "fossilize_repla", "services.exe"), 1):
+            self.process(pid, comm=comm, environ=self.env(SteamAppId="730", STEAM_COMPAT_DATA_PATH="/c/730"))
+        self.assertIsNone(games.scan(["@any", "@steam:730"]))
+
+    def test_steam_id_from_app_id_game_id_and_compat_path(self):
+        cases = ({"SteamAppId": "730"}, {"SteamGameId": "730"},
+                 {"STEAM_COMPAT_DATA_PATH": "/home/p/.local/share/Steam/steamapps/compatdata/730/"})
+        for values in cases:
+            with self.subTest(values=values):
+                games._env_cache.clear()
+                path = self.process(1, comm="game", environ=self.env(**values))
+                self.assertEqual(games.scan(["@steam:570", "@steam:730"]), "@steam:730")
+                shutil.rmtree(path)
+
+    def test_non_steam_shortcut_id(self):
+        shortcut = 0x80000001
+        self.process(1, comm="game", environ=self.env(SteamGameId=str((shortcut << 32) | 0x02000000)))
+        self.assertEqual(games.scan([f"@steam:{shortcut}"]), "@steam:2147483649")
+        self.assertIsNone(games.scan(["@steam:1"]))
+
+    def test_path_matches_the_whole_program_path_only(self):
+        self.process(1, comm="game", exe="/opt/g/bin")
+        self.process(2, comm="gone", exe="/opt/h/bin (deleted)")
+        self.assertEqual(games.scan(["@path:/opt/g/bin"]), "@path:/opt/g/bin")
+        self.assertEqual(games.scan(["@path:/opt/h/bin"]), "@path:/opt/h/bin")
+        self.assertIsNone(games.scan(["@path:/other/g/bin", "@path:/opt/g"]))
+
+    def test_a_process_named_like_a_rule_does_not_match_it(self):
+        self.process(1, comm="@any", argv=("@any",))
+        self.process(2, comm="x", argv=("@path:/opt/g/bin",))
+        self.assertIsNone(games.scan(["@any", "@path:/opt/g/bin"]))
+
+    def test_plain_names_never_open_environ(self):
+        self.process(1, comm="game", environ=self.env(SteamAppId="730"))
+        real_open = open
+        opened = []
+
+        def tracked(path, *args, **kwargs):
+            opened.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=tracked):
+            self.assertEqual(games.scan(["game"]), "game")
+            self.assertIsNone(games.scan(["absent"]))
+        self.assertFalse([p for p in opened if p.endswith("environ")])
+        with patch("builtins.open", side_effect=tracked):
+            self.assertEqual(games.scan(["@any"]), "@any")
+        self.assertTrue([p for p in opened if p.endswith("environ")])
+
+    def test_large_environ_is_cut_and_unreadable_environ_is_no_game(self):
+        self.process(1, comm="game", environ=b"X=" + b"a" * (games.ENVIRON_LIMIT + 10) + b"\0SteamAppId=730\0")
+        self.assertIsNone(games.scan(["@any"]))
+        games._env_cache.clear()
+        self.process(2, comm="other", environ=self.env(SteamAppId="730"))
+        self.assertEqual(games.scan(["@any"]), "@any")
+        games._env_cache.clear()
+        real_open = open
+
+        def refuse(path, *args, **kwargs):
+            if str(path).endswith("environ"):
+                raise PermissionError(path)
+            return real_open(path, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=refuse):
+            self.assertIsNone(games.scan(["@any"]))
+
+    def test_environ_keeps_only_launcher_variables(self):
+        path = self.process(1, environ=self.env(SECRET_TOKEN="x", SteamAppId="730", HOME="/h"))
+        self.assertEqual(games._environ(path), {"SteamAppId": "730"})
+
+    def test_list_order_is_priority_with_rules_and_names(self):
+        self.process(1, comm="game.exe", environ=self.env(SteamAppId="730"))
+        self.process(2, comm="other", environ=self.env(SteamAppId="570"))
+        self.assertEqual(games.scan(["game.exe", "@any"]), "game.exe")
+        self.assertEqual(games.scan(["@steam:570", "game.exe"]), "@steam:570")
+        self.assertEqual(games.scan(["absent", "@steam:730", "@any"]), "@steam:730")
+
+    def test_environ_cache_follows_cmdline_and_start_time(self):
+        path = self.process(1, comm="game", environ=self.env(SteamAppId="730"), start=100)
+        self.assertEqual(games.scan(["@any"]), "@any")
+        with open(path + "/environ", "wb") as f:
+            f.write(self.env(HOME="/h"))
+        self.assertEqual(games.scan(["@any"]), "@any")          # same process: cached
+        put(path + "/stat", "1 (game) S " + " ".join(["0"] * 18) + " 200 0 0")
+        self.assertIsNone(games.scan(["@any"]))                 # pid reused by a new process
+        with open(path + "/environ", "wb") as f:
+            f.write(self.env(SteamAppId="730"))
+        with open(path + "/cmdline", "wb") as f:
+            f.write(b"/usr/bin/game\0--exec\0")
+        self.assertEqual(games.scan(["@any"]), "@any")          # exec rewrote the command line
+
+    def test_environ_cache_is_pruned_after_a_full_pass_only(self):
+        self.process(5, comm="game", environ=self.env(SteamAppId="730"))
+        self.process(3, comm="other", environ=self.env(SteamAppId="570"))
+        self.assertIsNone(games.scan(["@steam:1"]))
+        self.assertEqual(set(games._env_cache), {3, 5})
+        games._env_cache[99] = (("", ""), {})
+        self.assertEqual(games.scan(["@steam:730"]), "@steam:730")   # early return: nothing dropped
+        self.assertIn(99, games._env_cache)
+        self.assertIsNone(games.scan(["@steam:1"]))
+        self.assertEqual(set(games._env_cache), {3, 5})
+
+    def test_environ_cache_is_emptied_once_no_rule_reads_environ(self):
+        self.process(5, comm="game", environ=self.env(SteamAppId="730"))
+        for later in (["game"], []):
+            with self.subTest(later=later):
+                self.assertEqual(games.scan(["@any"]), "@any")
+                self.assertEqual(set(games._env_cache), {5})
+                games.scan(later)
+                self.assertEqual(games._env_cache, {})
+
+    def test_environ_cache_has_a_size_cap(self):
+        for pid in range(games.ENV_CACHE_MAX):
+            games._env_cache[100000 + pid] = (("", ""), {})
+        self.process(1, comm="game", environ=self.env(SteamAppId="730"))
+        self.assertEqual(games.scan(["@any"]), "@any")
+        self.assertLessEqual(len(games._env_cache), games.ENV_CACHE_MAX)
+
+    def test_incomplete_scan_with_rules(self):
+        self.process(1, comm="game", environ=self.env(SteamAppId="730"))
+        games._env_cache[99] = (("", ""), {})
+        with patch.object(games.time, "monotonic", side_effect=(0.0, 0.51)):
+            self.assertIs(games.scan(["@any"]), games.INCOMPLETE)
+        self.assertIn(99, games._env_cache)
+
+
+class TestGameMatchForms(unittest.TestCase):
+    GOOD = ("@any", "@steam:730", "@steam:4294967295", "@steam:" + "9" * 20, "@path:/opt/game/bin/game",
+            "@path:/opt/My Game/Game")
+    BAD = ("@", "@steam:", "@steam:0", "@steam:012", "@steam:12ab", "@steam:" + "9" * 21, "@steam:\u0661",
+           "@path:rel/x", "@path:/a/../b", "@path:/a/", "@path:/", "@path:" + "/a" * 200, "@path:/a\nb",
+           "@path:", "@unknown", "@any ", "@ANY")
+
+    def test_valid_forms(self):
+        for value in self.GOOD:
+            with self.subTest(value=value):
+                self.assertTrue(config.valid_game_match(value))
+                self.assertEqual(config.normalize_game_match("  " + value + " "), value)
+        for value in self.BAD:
+            with self.subTest(value=value):
+                self.assertFalse(config.valid_game_match(value))
+
+    def test_errors_name_the_form(self):
+        for value, error in (("@steam:abc", "Invalid Steam app ID"), ("@steam:0", "Invalid Steam app ID"),
+                             ("@path:rel", "Invalid program path"), ("@path:/a/../b", "Invalid program path"),
+                             ("@unknown", "Invalid game executable name"), ("@", "Invalid game executable name")):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, f"^{error}$"):
+                config.normalize_game_match(value)
+
+    def test_paths_keep_case_and_names_keep_old_rules(self):
+        self.assertEqual(config.normalize_game_match("@path:/Opt/Game"), "@path:/Opt/Game")
+        self.assertEqual(config.normalize_game_match(r"C:\Games\GAME.EXE"), "game.exe")
+        self.assertEqual(config.normalize_game_match("/games/Native"), "native")
+
+    def test_load_keeps_valid_rules_and_drops_bad_ones(self):
+        data = {"game_profiles": [{"match": m, "profile": None, "mode": None}
+                                  for m in ("@any", "@steam:730", "@path:/opt/g", "@steam:0", "@path:x",
+                                            "@nope", "game.exe")]}
+        config.sanitize_settings(data)
+        self.assertEqual([b["match"] for b in data["game_profiles"]],
+                         ["@any", "@steam:730", "@path:/opt/g", "game.exe"])
+
+
+class TestGameScanOrder(unittest.TestCase):
+    def test_specific_binding_before_any_before_one_that_changes_nothing(self):
+        bindings = [{"match": "steam"}, {"match": "@any"}, {"match": "game.exe"}, {"match": "@steam:730"}]
+        effects = {"steam": None, "@any": (1, None), "game.exe": (2, None), "@steam:730": (2, None)}
+        self.assertEqual([b["match"] for b in daemon.game_scan_order(bindings, effects)],
+                         ["game.exe", "@steam:730", "@any", "steam"])
+        effects["@any"] = None
+        self.assertEqual([b["match"] for b in daemon.game_scan_order(bindings, effects)][-2:], ["steam", "@any"])
+
+
+class TestGameConfig(Base):
+    def clean(self, **extra):
+        data = {"kbd_profiles": {"1": {"name": "A", "aura": {"mode": "static", "color": [1, 2, 3]},
+                                       "brightness": 2}}, **extra}
+        config.sanitize_settings(data)
+        return data
+
+    def test_defaults_are_none(self):
+        for key in ("game_mode", "game_profile", "battery_kbd_profile"):
+            self.assertIsNone(config.DEFAULT[key])
+            self.assertIsNone(self.clean()[key])
+
+    def test_old_bindings_load_with_mode_none(self):
+        data = self.clean(game_profiles=[{"match": "old.exe", "profile": "1"}])
+        self.assertEqual(data["game_profiles"], [{"match": "old.exe", "profile": "1", "mode": None}])
+
+    def test_binding_mode_is_kept_only_for_an_existing_mode(self):
+        data = self.clean(game_profiles=[
+            {"match": "a", "profile": None, "mode": 1}, {"match": "b", "profile": "1", "mode": 99},
+            {"match": "c", "profile": "9", "mode": True}, {"match": "d", "profile": "1", "mode": "1"},
+            {"match": "e", "profile": "1", "mode": 2}, {"match": "a", "profile": "1", "mode": 0}])
+        self.assertEqual(data["game_profiles"], [
+            {"match": "a", "profile": None, "mode": 1}, {"match": "b", "profile": "1", "mode": None},
+            {"match": "c", "profile": None, "mode": None}, {"match": "d", "profile": "1", "mode": None},
+            {"match": "e", "profile": "1", "mode": 2}])
+
+    def test_game_defaults_and_battery_profile_are_checked(self):
+        data = self.clean(game_mode=1, game_profile="1", battery_kbd_profile="1")
+        self.assertEqual((data["game_mode"], data["game_profile"], data["battery_kbd_profile"]), (1, "1", "1"))
+        for bad in (99, True, "1", [], {}, 1.5):
+            data = self.clean(game_mode=bad)
+            self.assertIsNone(data["game_mode"], bad)
+        for bad in ("9", 1, True, [], {}):
+            data = self.clean(game_profile=bad, battery_kbd_profile=bad)
+            self.assertEqual((data["game_profile"], data["battery_kbd_profile"]), (None, None), bad)
+
+    def test_remove_mode_clears_every_reference(self):
+        c = config.Config()
+        new = c.add_mode(hw.TURBO)
+        other = c.add_mode(hw.TURBO)
+        c["game_mode"] = new
+        c["game_profiles"] = [{"match": "a", "profile": None, "mode": new},
+                              {"match": "b", "profile": None, "mode": other}]
+        c.remove_mode(new)
+        self.assertIsNone(c["game_mode"])
+        self.assertEqual([b["mode"] for b in c["game_profiles"]], [None, other])
+        c["game_mode"] = other
+        c.remove_mode(other)
+        self.assertIsNone(c["game_mode"])
+        self.assertEqual([b["mode"] for b in c["game_profiles"]], [None, None])
+
+    def test_new_keys_survive_save_and_load(self):
+        c = config.Config()
+        c["kbd_profiles"] = self.clean()["kbd_profiles"]
+        c["game_profile"], c["battery_kbd_profile"], c["game_mode"] = "1", "1", 1
+        c["game_profiles"] = [{"match": "a", "profile": None, "mode": 1}]
+        c.save()
+        loaded = config.Config()
+        self.assertEqual((loaded["game_profile"], loaded["battery_kbd_profile"], loaded["game_mode"]), ("1", "1", 1))
+        self.assertEqual(loaded["game_profiles"], [{"match": "a", "profile": None, "mode": 1}])
+
+
+PROFILE_FILE = R + hw.PLATFORM_PROFILE
+
+
+class GameDaemon(Base):
+    """A service with a custom mode (id 3, a Turbo copy) and one bound game."""
+
+    custom = 3
+
+    def make(self, mode=hw.TURBO, profile=None, binding_mode="unset"):
+        d = daemon.Daemon(config.Config())
+        d.cfg["mode_ac"], d.cfg["mode_battery"] = hw.BALANCED, hw.SILENT
+        d.reapply()
+        d.cfg.save()
+        if not d.cfg.has_mode(self.custom):
+            self.assertEqual(d.cfg.add_mode(hw.TURBO), self.custom)
+        d.cfg.mode(self.custom)["name"] = "Arena"
+        d.cfg["game_profiles"] = []
+        d.cfg["game_mode"] = None
+        if binding_mode != "unset" or mode is not None:
+            d.handle({"cmd": "game_bind", "match": "game.exe", "profile": profile,
+                      "mode": mode if binding_mode == "unset" else binding_mode})
+        else:
+            d.handle({"cmd": "game_bind", "match": "game.exe"})
+        return d
+
+    def running(self):
+        return get(PROFILE_FILE)
+
+    def unplug(self, d):
+        put(R + "/sys/class/power_supply/ADP0/online", 0)
+        d.tick()
+
+    def plug(self, d):
+        put(R + "/sys/class/power_supply/ADP0/online", 1)
+        d.tick()
+
+
+class TestGameMode(GameDaemon):
+    def test_game_mode_is_applied_and_the_source_mode_comes_back(self):
+        d = self.make()
+        self.assertEqual(self.running(), "balanced")
+        d.follow_game("game.exe")
+        self.assertEqual(self.running(), "performance")
+        self.assertEqual(d.cfg["mode"], hw.TURBO)
+        self.assertEqual((d.cfg["mode_ac"], d.cfg["mode_battery"]), (hw.BALANCED, hw.SILENT))
+        loaded = config.Config()
+        self.assertEqual((loaded["mode_ac"], loaded["mode_battery"]), (hw.BALANCED, hw.SILENT))
+        self.assertEqual(d.status()["game_active"], {"match": "game.exe", "profile": None, "mode": hw.TURBO})
+        self.assertEqual(d.status()["mode"], hw.TURBO)
+        d.follow_game(None)
+        self.assertEqual(self.running(), "balanced")
+        self.assertEqual(d.cfg["mode"], hw.BALANCED)
+        self.assertIsNone(d.status()["game_active"])
+
+    def test_status_says_the_service_takes_game_rules(self):
+        self.assertIs(self.make().status()["game_rules"], True)
+
+    def test_a_game_without_a_mode_leaves_the_mode_alone(self):
+        d = self.make(mode=None)
+        with patch.object(hw, "set_profile") as write:
+            d.follow_game("game.exe")
+            d.follow_game(None)
+        write.assert_not_called()
+
+    def test_game_default_mode_fills_in_and_a_binding_mode_wins(self):
+        d = self.make(mode=None)
+        d.handle({"cmd": "set_game_defaults", "mode": hw.SILENT})
+        d.follow_game("game.exe")
+        self.assertEqual(self.running(), "quiet")
+        d.follow_game(None)
+        d.handle({"cmd": "game_bind", "match": "game.exe", "mode": hw.TURBO})
+        d.follow_game("game.exe")
+        self.assertEqual(self.running(), "performance")
+
+    def test_charger_change_during_a_game_keeps_the_game_mode(self):
+        d = self.make()
+        d.follow_game("game.exe")
+        self.unplug(d)
+        self.assertEqual(self.running(), "performance")
+        self.assertEqual(d.cfg["mode"], hw.TURBO)
+        self.plug(d)
+        self.assertEqual(self.running(), "performance")
+        self.unplug(d)
+        d.follow_game(None)                         # the game ends on battery: the battery source mode
+        self.assertEqual(self.running(), "quiet")
+        self.assertEqual((d.cfg["mode_ac"], d.cfg["mode_battery"]), (hw.BALANCED, hw.SILENT))
+
+    def test_reapply_during_a_game_keeps_the_game_mode(self):
+        d = self.make()
+        d.follow_game("game.exe")
+        put(PROFILE_FILE, "balanced")               # the firmware forgot it over sleep
+        d.handle({"cmd": "reapply"})
+        self.assertEqual(self.running(), "performance")
+        d.reapply(at_boot=True)
+        self.assertEqual(self.running(), "performance")
+
+    def test_pending_source_mode_retry_applies_the_game_mode(self):
+        d = self.make()
+        d.follow_game("game.exe")
+        with patch.object(hw, "set_profile", side_effect=OSError(errno.EBUSY, "busy")):
+            self.unplug(d)
+        self.assertTrue(d.source_mode_pending)
+        d.ticks = daemon.ECO_RETRY_TICKS - 1
+        d.tick()
+        self.assertFalse(d.source_mode_pending)
+        self.assertEqual(self.running(), "performance")
+        self.assertEqual(d.cfg["mode_battery"], hw.SILENT)
+
+    def test_a_manual_mode_choice_is_not_undone(self):
+        for how in ("set_mode", "cycle_mode", "rog_key", "fan_key"):
+            with self.subTest(how=how):
+                d = self.make()
+                d.follow_game("game.exe")
+                if how == "set_mode":
+                    d.handle({"cmd": "set_mode", "mode": hw.SILENT})
+                elif how == "cycle_mode":
+                    d.handle({"cmd": "cycle_mode"})
+                else:
+                    d.cycle_key_mode(how)
+                chosen = self.running()
+                self.assertNotEqual(d.cfg["mode"], hw.TURBO)         # the game's mode no longer runs
+                if how == "set_mode":
+                    self.assertEqual(chosen, "quiet")
+                    self.assertEqual(d.cfg["mode_ac"], hw.SILENT)       # saved as the source mode, as before
+                self.assertIsNone(d.status()["game_active"]["mode"])
+                with patch.object(hw, "set_profile") as write:
+                    d.tick()
+                    d.handle({"cmd": "set_game_defaults", "mode": hw.TURBO})
+                    d.follow_game("game.exe")
+                    d.follow_game(None)                                  # the game exits: nothing is forced back
+                write.assert_not_called()
+                self.assertEqual(self.running(), chosen)
+
+    def test_an_override_holds_across_reapply_and_charger_change_until_the_game_exits(self):
+        d = self.make()
+        d.follow_game("game.exe")
+        d.handle({"cmd": "set_mode", "mode": hw.SILENT})
+        d.reapply()
+        self.assertEqual(self.running(), "quiet")
+        self.unplug(d)
+        self.assertEqual(self.running(), "quiet")                       # the battery source mode, not the game's
+        d.follow_game(None)
+        d.follow_game("game.exe")                                       # a new run of the game: forced again
+        self.assertEqual(self.running(), "performance")
+
+    def test_an_external_profile_change_counts_as_an_override(self):
+        d = self.make()
+        d.follow_game("game.exe")
+        put(PROFILE_FILE, "quiet")                                      # Fn+F5 or the desktop's power profile
+        d.tick()
+        self.assertTrue(d.game_mode_overridden)
+        self.assertEqual(d.cfg["mode_ac"], hw.SILENT)
+        with patch.object(hw, "set_profile") as write:
+            d.tick()
+            d.tick()
+            d.follow_game("game.exe")
+        write.assert_not_called()
+        self.assertEqual(self.running(), "quiet")
+        self.assertIsNone(d.status()["game_active"]["mode"])
+
+    def test_changing_the_defaults_or_binding_of_the_running_game_applies_at_once(self):
+        d = self.make(mode=None)
+        d.follow_game("game.exe")                                       # nothing to do yet
+        self.assertEqual(self.running(), "balanced")
+        d.handle({"cmd": "set_game_defaults", "mode": hw.TURBO})
+        self.assertEqual(self.running(), "performance")
+        d.handle({"cmd": "game_bind", "match": "game.exe", "mode": hw.SILENT})
+        self.assertEqual(self.running(), "quiet")
+        self.assertEqual(d.status()["game_active"]["mode"], hw.SILENT)
+        d.handle({"cmd": "game_bind", "match": "game.exe"})             # back to the default
+        self.assertEqual(self.running(), "performance")
+        d.handle({"cmd": "set_game_defaults"})                          # no default: the source mode returns
+        self.assertEqual(self.running(), "balanced")
+        d.handle({"cmd": "game_bind", "match": "game.exe", "mode": hw.TURBO})
+        d.handle({"cmd": "game_unbind", "match": "game.exe"})
+        self.assertEqual(self.running(), "balanced")
+        self.assertIsNone(d.game_active)
+
+    def test_an_override_survives_a_default_change_and_clears_on_exit(self):
+        d = self.make()
+        d.follow_game("game.exe")
+        d.handle({"cmd": "set_mode", "mode": hw.SILENT})
+        d.handle({"cmd": "set_game_defaults", "mode": self.custom})
+        d.handle({"cmd": "game_bind", "match": "game.exe", "mode": hw.TURBO})
+        self.assertEqual(self.running(), "quiet")
+        d.follow_game(None)
+        self.assertFalse(d.game_mode_overridden)
+
+    def test_a_failed_game_mode_is_reported_once_and_not_retried_every_tick(self):
+        d = self.make()
+        with patch.object(hw, "set_profile", side_effect=OSError(errno.EBUSY, "busy")) as write:
+            d.follow_game("game.exe")
+            calls = write.call_count
+            for _ in range(5):
+                d.tick()
+            d.follow_game("game.exe")
+            self.assertEqual(write.call_count, calls)
+        self.assertTrue(d.notice.startswith("Could not apply the game performance mode: "))
+        self.assertFalse(d.source_mode_pending)
+        d.follow_game(None)
+        self.assertEqual(self.running(), "balanced")
+
+    def test_removing_the_game_mode_clears_references_and_restores_the_source_mode(self):
+        d = self.make(mode=self.custom)
+        d.handle({"cmd": "set_game_defaults", "mode": self.custom})
+        d.follow_game("game.exe")
+        self.assertEqual(self.running(), "performance")
+        d.handle({"cmd": "remove_mode", "mode": self.custom})
+        loaded = config.Config()
+        self.assertIsNone(loaded["game_mode"])
+        self.assertEqual(loaded["game_profiles"], [{"match": "game.exe", "profile": None, "mode": None}])
+        self.assertEqual(self.running(), "balanced")
+        self.assertIsNone(d.game_active)
+
+    def test_removing_another_mode_keeps_the_game_mode_running(self):
+        d = self.make()
+        spare = d.cfg.add_mode(hw.SILENT)
+        d.follow_game("game.exe")
+        d.handle({"cmd": "remove_mode", "mode": spare})
+        self.assertEqual(self.running(), "performance")
+        self.assertEqual(d.cfg["mode"], hw.TURBO)
+
+    def test_game_without_lighting_profile_leaves_the_keyboard_alone(self):
+        d = self.make()
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        with patch.object(d, "apply_aura") as apply, patch.object(hw, "set_kbd_brightness") as brightness:
+            d.follow_game("game.exe")
+            d.follow_game(None)
+        apply.assert_not_called()
+        brightness.assert_not_called()
+
+    def test_default_profile_lights_bindings_without_their_own(self):
+        d = self.make(mode=None)
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        d.cfg["kbd_profiles"]["1"] = {"name": "Red", "aura": {"mode": "static", "color": [200, 0, 0]},
+                                      "brightness": 1}
+        d.cfg["kbd_profiles"]["2"] = {"name": "Blue", "aura": {"mode": "static", "color": [0, 0, 200]},
+                                      "brightness": 2}
+        d.handle({"cmd": "set_game_defaults", "profile": "1"})
+        with patch.object(d, "apply_aura") as apply:
+            d.follow_game("game.exe")
+            self.assertEqual(apply.call_args.args[0]["color"], [200, 0, 0])
+            d.handle({"cmd": "game_bind", "match": "game.exe", "profile": "2"})      # the binding's own wins
+            self.assertEqual(apply.call_args.args[0]["color"], [0, 0, 200])
+            d.follow_game(None)
+            self.assertEqual(apply.call_args.args[0], d.cfg["aura"])
+        self.assertEqual(hw.kbd_brightness()[0], 3)
+
+    def test_status_carries_the_new_game_fields(self):
+        d = self.make()
+        d.handle({"cmd": "set_game_defaults", "mode": self.custom})
+        status = d.status()
+        self.assertEqual((status["game_mode"], status["game_profile"], status["battery_kbd_profile"]),
+                         (self.custom, None, None))
+        self.assertEqual(status["game_profiles"], [{"match": "game.exe", "profile": None, "mode": hw.TURBO}])
+        self.assertIsNone(status["game_active"])
+
+
+class TestGameCommands(GameDaemon):
+    def test_game_bind_is_an_upsert_with_profile_and_mode(self):
+        d = self.make(mode=None)
+        d.cfg["kbd_profiles"]["1"] = {"name": "A", "aura": {"mode": "static", "color": [1, 2, 3]}, "brightness": 1}
+        self.assertEqual(d.handle({"cmd": "game_bind", "match": "Game.EXE", "profile": "1", "mode": hw.SILENT}), {})
+        self.assertEqual(config.Config()["game_profiles"], [{"match": "game.exe", "profile": "1", "mode": hw.SILENT}])
+        d.handle({"cmd": "game_bind", "match": "game.exe"})                    # replaces both fields
+        self.assertEqual(config.Config()["game_profiles"], [{"match": "game.exe", "profile": None, "mode": None}])
+
+    def test_game_bind_rejects_unknown_ids_without_changing_anything(self):
+        d = self.make(mode=None)
+        before = copy.deepcopy(d.cfg.data)
+        for field, bad, error in (("profile", "9", "Unknown keyboard profile"), ("profile", 1, "Unknown keyboard profile"),
+                                  ("mode", 99, "No such mode: 99"), ("mode", True, "No such mode: True"),
+                                  ("mode", "1", "No such mode: 1"), ("mode", [1], r"No such mode: \[1\]")):
+            with self.subTest(field=field, bad=bad), self.assertRaisesRegex(ValueError, f"^{error}$"):
+                d.handle({"cmd": "game_bind", "match": "x", field: bad})
+        self.assertEqual(d.cfg.data, before)
+
+    def test_set_game_defaults_writes_both_keys_and_validates(self):
+        d = self.make(mode=None)
+        d.cfg["kbd_profiles"]["1"] = {"name": "A", "aura": {"mode": "static", "color": [1, 2, 3]}, "brightness": 1}
+        d.handle({"cmd": "set_game_defaults", "mode": hw.SILENT, "profile": "1"})
+        loaded = config.Config()
+        self.assertEqual((loaded["game_mode"], loaded["game_profile"]), (hw.SILENT, "1"))
+        d.handle({"cmd": "set_game_defaults", "mode": hw.TURBO})               # both are always written
+        loaded = config.Config()
+        self.assertEqual((loaded["game_mode"], loaded["game_profile"]), (hw.TURBO, None))
+        with self.assertRaisesRegex(ValueError, "^Unknown keyboard profile$"):
+            d.handle({"cmd": "set_game_defaults", "profile": "9"})
+        with self.assertRaisesRegex(ValueError, "^No such mode: 77$"):
+            d.handle({"cmd": "set_game_defaults", "mode": 77})
+        self.assertEqual((config.Config()["game_mode"], config.Config()["game_profile"]), (hw.TURBO, None))
+
+    def test_set_source_mode_applies_only_for_the_current_source(self):
+        d = self.make(mode=None)
+        d.handle({"cmd": "set_source_mode", "source": "battery", "mode": hw.TURBO})
+        self.assertEqual(self.running(), "balanced")                           # on AC: only stored
+        self.assertEqual(config.Config()["mode_battery"], hw.TURBO)
+        d.handle({"cmd": "set_source_mode", "source": "ac", "mode": hw.SILENT})
+        self.assertEqual(self.running(), "quiet")
+        self.assertEqual((config.Config()["mode_ac"], d.cfg["mode"]), (hw.SILENT, hw.SILENT))
+        self.unplug(d)
+        self.assertEqual(self.running(), "performance")
+
+    def test_set_source_mode_waits_for_a_game_mode_in_force(self):
+        d = self.make()
+        d.follow_game("game.exe")
+        d.handle({"cmd": "set_source_mode", "source": "ac", "mode": hw.SILENT})
+        self.assertEqual(self.running(), "performance")
+        self.assertEqual(config.Config()["mode_ac"], hw.SILENT)
+        d.follow_game(None)
+        self.assertEqual(self.running(), "quiet")
+
+    def test_set_source_mode_validates_and_undoes_a_refused_write(self):
+        d = self.make(mode=None)
+        for bad, error in (("ac ", "Power source must be 'ac', 'battery' or 'usbc'"),
+                           (None, "Power source must be 'ac', 'battery' or 'usbc'"),
+                           (1, "Power source must be 'ac', 'battery' or 'usbc'")):
+            with self.assertRaisesRegex(ValueError, f"^{error}$"):
+                d.handle({"cmd": "set_source_mode", "source": bad, "mode": 0})
+        for bad in (None, 99, True, "1", []):
+            with self.assertRaisesRegex(ValueError, "^No such mode: "):
+                d.handle({"cmd": "set_source_mode", "source": "ac", "mode": bad})
+        with patch.object(hw, "set_profile", side_effect=OSError(errno.EBUSY, "busy")), self.assertRaises(OSError):
+            d.handle({"cmd": "set_source_mode", "source": "ac", "mode": hw.TURBO})
+        self.assertEqual((d.cfg["mode_ac"], config.Config()["mode_ac"]), (hw.BALANCED, hw.BALANCED))
+
+
+    def test_a_running_binding_without_effect_does_not_hide_a_later_game_with_one(self):
+        d = self.make(mode=None)
+        d.cfg["game_profiles"] = []
+        d.handle({"cmd": "game_bind", "match": "steam"})                       # bound, changes nothing
+        d.handle({"cmd": "game_bind", "match": "game.exe", "mode": hw.TURBO})
+        self.assertEqual([b["match"] for b in d.cfg["game_profiles"]], ["steam", "game.exe"])
+        running = {"steam", "game.exe"}
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] > 1:
+                raise KeyboardInterrupt()
+
+        # like games.scan: the first running match in the order it is given
+        with patch.object(games, "scan_bounded", side_effect=lambda m: next((x for x in m if x in running), None)), \
+                patch.object(d, "settle_sleep", side_effect=sleep), patch.object(d, "tick"), \
+                patch.object(daemon.time, "monotonic", side_effect=lambda: now[0]):
+            with self.assertRaises(KeyboardInterrupt):
+                d.watch()
+        self.assertEqual(d.game_active, {"match": "game.exe", "profile": None})
+        self.assertEqual(d.game_mode_id, hw.TURBO)
+        self.assertEqual(self.running(), "performance")
+
+
+    def test_game_bind_applies_at_once_to_a_running_game_that_was_inactive(self):
+        d = self.make(mode=None)
+        d.follow_game("game.exe")                      # found running, but it changes nothing
+        self.assertIsNone(d.game_active)
+        self.assertEqual(self.running(), "balanced")
+        d.handle({"cmd": "game_bind", "match": "game.exe", "mode": hw.TURBO})
+        self.assertEqual(self.running(), "performance")   # before any new scan
+        self.assertEqual(d.game_active["match"], "game.exe")
+
+    def test_remove_mode_applies_the_mode_once(self):
+        d = self.make(mode=self.custom)
+        d.follow_game("game.exe")                      # the game runs in the mode that gets removed
+        self.assertEqual(self.running(), "performance")
+        with patch.object(hw, "set_profile", wraps=hw.set_profile) as write:
+            d.handle({"cmd": "remove_mode", "mode": self.custom})
+        self.assertEqual(write.call_count, 1)
+        self.assertEqual(self.running(), "balanced")
+        d.follow_game(None)
+        d.handle({"cmd": "game_bind", "match": "game.exe"})
+        with patch.object(hw, "set_profile", wraps=hw.set_profile) as write:
+            d.handle({"cmd": "remove_mode", "mode": d.cfg.add_mode(hw.TURBO)})   # no game involved
+        self.assertEqual(write.call_count, 1)
+
+
+class KeyboardDaemon(Base):
+    def make(self, battery=True):
+        d = daemon.Daemon(config.Config())
+        d.cfg["aura"] = {"mode": "static", "color": [1, 2, 3]}
+        d.cfg["kbd_brightness"] = 3
+        d.cfg["kbd_profiles"] = {
+            "1": {"name": "Saver", "aura": {"mode": "static", "color": [10, 0, 0]}, "brightness": 1},
+            "2": {"name": "Game", "aura": {"mode": "static", "color": [0, 0, 200]}, "brightness": 2}}
+        if battery:
+            d.cfg["battery_kbd_profile"] = "1"
+        d.cfg.save()
+        return d
+
+    def set_ac(self, d, online):
+        put(R + "/sys/class/power_supply/ADP0/online", 1 if online else 0)
+        d.tick()
+
+    def color(self, apply):
+        return apply.call_args.args[0]["color"]
+
+
+class TestBatteryKeyboardProfile(KeyboardDaemon):
+    def test_profile_shows_on_battery_and_the_saved_lighting_returns_on_ac(self):
+        d = self.make()
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            self.assertEqual(self.color(apply), [10, 0, 0])
+            self.assertIs(apply.call_args.kwargs["keep"], False)
+            self.assertEqual(hw.kbd_brightness()[0], 1)
+            self.assertEqual(d.cfg["aura"], {"mode": "static", "color": [1, 2, 3]})
+            self.assertEqual(d.cfg["kbd_brightness"], 3)
+            self.assertEqual(config.Config()["kbd_brightness"], 3)
+            self.set_ac(d, True)
+            self.assertEqual(self.color(apply), [1, 2, 3])
+            self.assertEqual(hw.kbd_brightness()[0], 3)
+        self.assertEqual(config.Config()["aura"], {"mode": "static", "color": [1, 2, 3]})
+
+    def test_nothing_is_written_while_the_profile_is_unset(self):
+        d = self.make(battery=False)
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            self.set_ac(d, True)
+        apply.assert_not_called()
+        self.assertEqual(hw.kbd_brightness()[0], 3)
+
+    def test_boot_and_resume_on_battery_show_the_profile_without_storing_it(self):
+        d = self.make()
+        put(R + "/sys/class/power_supply/ADP0/online", 0)
+        restarted = daemon.Daemon(config.Config())
+        with patch.object(restarted, "apply_aura") as apply:
+            restarted.reapply(at_boot=True)
+        self.assertEqual(self.color(apply), [10, 0, 0])
+        self.assertIs(apply.call_args.kwargs["keep"], False)
+        self.assertEqual(hw.kbd_brightness()[0], 1)
+
+    def test_game_lighting_has_priority_and_the_battery_profile_returns_after_the_game(self):
+        d = self.make()
+        d.cfg["game_profiles"] = [{"match": "game.exe", "profile": "2", "mode": None}]
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            d.follow_game("game.exe")
+            self.assertEqual(self.color(apply), [0, 0, 200])
+            self.assertEqual(hw.kbd_brightness()[0], 2)
+            d.reapply()
+            self.assertEqual(self.color(apply), [0, 0, 200])
+            d.follow_game(None)
+            self.assertEqual(self.color(apply), [10, 0, 0])
+            self.assertEqual(hw.kbd_brightness()[0], 1)
+            self.set_ac(d, True)
+            d.follow_game("game.exe")                    # a game on AC: its profile, then the saved lighting
+            self.assertEqual(self.color(apply), [0, 0, 200])
+            d.follow_game(None)
+            self.assertEqual(self.color(apply), [1, 2, 3])
+
+    def test_unplugging_during_a_game_keeps_the_game_lighting_and_leaves_it_to_the_battery_profile_after(self):
+        d = self.make()
+        d.cfg["game_profiles"] = [{"match": "game.exe", "profile": "2", "mode": None}]
+        with patch.object(d, "apply_aura") as apply:
+            d.follow_game("game.exe")
+            self.set_ac(d, False)
+            self.assertEqual(self.color(apply), [0, 0, 200])
+            calls = apply.call_count
+            self.assertEqual(d.lighting_key(), ("game", "2"))
+            d.follow_game(None)
+            self.assertGreater(apply.call_count, calls)
+            self.assertEqual(self.color(apply), [10, 0, 0])
+
+    def test_a_manual_lighting_change_overrides_it_until_the_power_source_changes(self):
+        d = self.make()
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            d.handle({"cmd": "set_aura", "mode": "static", "color": [5, 6, 7]})
+            self.assertEqual(self.color(apply), [5, 6, 7])
+            calls = apply.call_count
+            d.tick()
+            d.tick()
+            self.assertEqual(apply.call_count, calls)
+            self.assertEqual(d.effective_aura()["color"], [5, 6, 7])
+            self.assertIsNone(d.lighting_key())
+            d.reapply()                                   # resume: the user's own choice, stored as before
+            self.assertEqual(self.color(apply), [5, 6, 7])
+            self.assertIs(apply.call_args.kwargs["keep"], True)
+            self.set_ac(d, True)
+            self.assertEqual(self.color(apply), [5, 6, 7])
+            self.set_ac(d, False)
+            self.assertEqual(self.color(apply), [10, 0, 0])
+            self.assertEqual(d.lighting_key(), ("battery", "1"))
+
+    def test_a_brightness_change_overrides_it_too(self):
+        d = self.make()
+        with patch.object(d, "apply_aura"):
+            self.set_ac(d, False)
+            d.handle({"cmd": "set_kbd", "brightness": 0})
+            self.assertEqual(hw.kbd_brightness()[0], 0)
+            self.assertIsNone(d.lighting_key())
+            self.assertEqual(d.effective_brightness(), 0)
+            d.tick()
+        self.assertEqual(hw.kbd_brightness()[0], 0)
+
+    def test_setting_and_clearing_the_profile_takes_effect_at_once(self):
+        d = self.make(battery=False)
+        with patch.object(d, "apply_aura") as apply:
+            d.handle({"cmd": "set_battery_kbd_profile", "profile": "1"})          # on AC: stored only
+            apply.assert_not_called()
+            self.assertEqual(config.Config()["battery_kbd_profile"], "1")
+            self.set_ac(d, False)
+            self.assertEqual(self.color(apply), [10, 0, 0])
+            d.handle({"cmd": "set_battery_kbd_profile", "profile": "2"})
+            self.assertEqual(self.color(apply), [0, 0, 200])
+            self.assertEqual(hw.kbd_brightness()[0], 2)
+            d.handle({"cmd": "set_battery_kbd_profile"})
+            self.assertEqual(self.color(apply), [1, 2, 3])
+            self.assertEqual(hw.kbd_brightness()[0], 3)
+            self.assertIsNone(config.Config()["battery_kbd_profile"])
+            self.assertEqual(d.status()["battery_kbd_profile"], None)
+
+    def test_setting_the_profile_clears_an_earlier_override(self):
+        d = self.make()
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            d.handle({"cmd": "set_aura", "mode": "static", "color": [5, 6, 7]})
+            d.handle({"cmd": "set_battery_kbd_profile", "profile": "2"})
+            self.assertEqual(self.color(apply), [0, 0, 200])
+
+    def test_saving_over_the_shown_profile_rewrites_it(self):
+        d = self.make()
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            calls = apply.call_count
+            d.handle({"cmd": "kbd_profile_rename", "id": "1", "name": "Saver 2"})
+            self.assertEqual(apply.call_count, calls)
+            d.cfg["aura"] = {"mode": "static", "color": [30, 0, 0]}
+            d.handle({"cmd": "kbd_profile_save", "name": "Saver 2", "id": "1"})
+            self.assertEqual(self.color(apply), [30, 0, 0])
+            self.assertIs(apply.call_args.kwargs["keep"], False)
+
+    def test_choosing_a_profile_wins_over_the_shown_battery_profile_until_the_source_changes(self):
+        d = self.make()
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            d.handle({"cmd": "kbd_profile_apply", "id": "2"})
+            self.assertEqual(self.color(apply), [0, 0, 200])
+            self.assertEqual(hw.kbd_brightness()[0], 2)
+            self.assertIs(apply.call_args.kwargs.get("keep", True), True)
+            self.assertIsNone(d.lighting_key())
+            self.assertEqual(d.cfg["aura"]["color"], [0, 0, 200])
+            calls = apply.call_count
+            d.tick()
+            self.assertEqual(apply.call_count, calls)
+            d.handle({"cmd": "kbd_profile_apply", "id": None})            # "no profile": the lighting from before
+            self.assertEqual(self.color(apply), [1, 2, 3])
+            self.assertEqual(hw.kbd_brightness()[0], 3)
+            self.assertIsNone(d.lighting_key())
+            self.assertEqual(d.effective_aura()["color"], [1, 2, 3])
+            self.set_ac(d, True)
+            self.set_ac(d, False)
+            self.assertEqual(d.lighting_key(), ("battery", "1"))            # the profile is back after a replug
+
+    def test_deleting_the_profile_clears_the_setting_and_restores_the_lighting(self):
+        d = self.make()
+        d.cfg["game_profile"] = "1"
+        d.cfg["game_profiles"] = [{"match": "a", "profile": "1", "mode": hw.TURBO}]
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            d.handle({"cmd": "kbd_profile_delete", "id": "1"})
+            self.assertEqual(self.color(apply), [1, 2, 3])
+        loaded = config.Config()
+        self.assertEqual((loaded["battery_kbd_profile"], loaded["game_profile"]), (None, None))
+        self.assertEqual(loaded["game_profiles"], [{"match": "a", "profile": None, "mode": hw.TURBO}])
+
+    def test_manual_lighting_during_a_game_does_not_override_the_unshown_battery_profile(self):
+        d = self.make()
+        d.cfg["game_profiles"] = [{"match": "game.exe", "profile": "2", "mode": None}]
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            d.follow_game("game.exe")
+            self.assertEqual(self.color(apply), [0, 0, 200])
+            d.handle({"cmd": "set_aura", "mode": "static", "color": [5, 6, 7]})
+            self.assertIsNone(d.battery_override)                  # the battery profile was never shown
+            d.follow_game(None)
+            self.assertEqual(self.color(apply), [10, 0, 0])
+            self.assertEqual(d.lighting_key(), ("battery", "1"))
+
+    def test_manual_lighting_on_battery_without_a_game_still_overrides_the_battery_profile(self):
+        d = self.make()
+        with patch.object(d, "apply_aura"):
+            self.set_ac(d, False)
+            d.handle({"cmd": "set_aura", "mode": "static", "color": [5, 6, 7]})
+        self.assertIsNotNone(d.battery_override)
+        self.assertIsNone(d.lighting_key())
+
+    def test_deleting_the_active_persistent_profile_keeps_the_game_lighting(self):
+        d = self.make(battery=False)
+        d.cfg["kbd_profiles"]["3"] = {"name": "Mine", "aura": {"mode": "static", "color": [7, 7, 7]}, "brightness": 3}
+        d.handle({"cmd": "kbd_profile_apply", "id": "3"})
+        d.cfg["game_profiles"] = [{"match": "game.exe", "profile": "2", "mode": None}]
+        with patch.object(d, "apply_aura") as apply:
+            d.follow_game("game.exe")
+            apply.reset_mock()
+            d.handle({"cmd": "kbd_profile_delete", "id": "3"})
+            apply.assert_not_called()                              # the game's lighting stays on the keyboard
+            self.assertEqual(hw.kbd_brightness()[0], 2)
+            self.assertTrue(d.game_lighting_shown())
+            self.assertFalse(d.game_active.get("overridden"))
+            self.assertIsNone(config.Config()["kbd_profile_active"])
+            d.follow_game(None)
+            self.assertEqual(self.color(apply), [1, 2, 3])         # the base lighting comes back
+        self.assertEqual(hw.kbd_brightness()[0], 3)
+
+    def test_deleting_the_active_persistent_profile_keeps_the_battery_lighting(self):
+        d = self.make()
+        d.cfg["kbd_profiles"]["3"] = {"name": "Mine", "aura": {"mode": "static", "color": [7, 7, 7]}, "brightness": 3}
+        d.handle({"cmd": "kbd_profile_apply", "id": "3"})
+        with patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            apply.reset_mock()
+            d.handle({"cmd": "kbd_profile_delete", "id": "3"})
+            apply.assert_not_called()
+            self.assertIsNone(d.battery_override)
+            self.assertEqual(d.lighting_key(), ("battery", "1"))
+            self.set_ac(d, True)
+            self.assertEqual(self.color(apply), [1, 2, 3])
+
+    def test_explicit_apply_none_during_a_game_still_overrides_it(self):
+        d = self.make(battery=False)
+        d.cfg["kbd_profiles"]["3"] = {"name": "Mine", "aura": {"mode": "static", "color": [7, 7, 7]}, "brightness": 3}
+        d.handle({"cmd": "kbd_profile_apply", "id": "3"})
+        d.cfg["game_profiles"] = [{"match": "game.exe", "profile": "2", "mode": None}]
+        with patch.object(d, "apply_aura") as apply:
+            d.follow_game("game.exe")
+            d.handle({"cmd": "kbd_profile_apply", "id": None})
+            self.assertEqual(self.color(apply), [1, 2, 3])
+            self.assertTrue(d.game_active["overridden"])
+
+    def test_the_keyboard_is_not_scanned_on_every_tick_on_battery(self):
+        d = self.make()
+        with patch.object(d, "apply_aura"):
+            self.set_ac(d, False)
+            with patch.object(aura, "available", return_value=True) as scan:
+                for _ in range(5):
+                    d.tick()
+                    d.effective_aura()
+                    d.lighting_key()
+                self.assertEqual(scan.call_count, 0)          # decided at the power change, kept since
+                d.handle({"cmd": "set_battery_kbd_profile", "profile": "2"})
+                d.lighting_key()
+                d.lighting_key()
+                self.assertEqual(scan.call_count, 1)          # asked again when the profile was chosen
+                d.reapply()
+                d.tick()
+                d.lighting_key()
+                self.assertEqual(scan.call_count, 2)          # and on reapply
+                d.cfg["game_profiles"] = [{"match": "game.exe", "profile": "2", "mode": None}]
+                d.follow_game("game.exe")
+                d.follow_game(None)
+                d.tick()
+                d.lighting_key()
+                self.assertEqual(scan.call_count, 3)          # and when a game ends
+
+    def test_a_keyboard_without_lighting_is_not_an_error(self):
+        d = self.make()
+        shutil.rmtree(R + hw.KBD_LED)
+        d.cfg["kbd_brightness"] = None
+        with patch.object(aura, "available", return_value=False), patch.object(d, "apply_aura") as apply:
+            self.set_ac(d, False)
+            self.set_ac(d, True)
+            self.set_ac(d, False)
+            d.reapply()
+            d.handle({"cmd": "set_battery_kbd_profile", "profile": "2"})
+        # only the user's own lighting is ever written, never the battery profile's
+        self.assertTrue(all(c.args[0]["color"] == [1, 2, 3] for c in apply.call_args_list))
+        self.assertEqual(d.notice, "")
+
+    def test_a_refused_write_is_reported_like_game_lighting(self):
+        d = self.make()
+        with patch.object(d, "apply_aura", side_effect=OSError("offline")):
+            self.set_ac(d, False)
+        self.assertEqual(d.notice, "Could not apply the battery keyboard profile: offline")
+
+    def test_command_rejects_unknown_and_wrongly_typed_ids(self):
+        d = self.make()
+        before = copy.deepcopy(d.cfg.data)
+        for bad in ("9", 1, True, [], {}, ""):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^Unknown keyboard profile$"):
+                d.handle({"cmd": "set_battery_kbd_profile", "profile": bad})
+        self.assertEqual(d.cfg.data, before)
+
+
+class TestFullChargeOnce(Base):
+    BAT = R + "/sys/class/power_supply/BAT0"
+
+    def make(self):
+        d = daemon.Daemon(config.Config())
+        d.cfg["charge_limit"] = 80
+        d.reapply()
+        return d
+
+    def limit(self):
+        return int(get(self.BAT + "/charge_control_end_threshold"))
+
+    def test_start_writes_100_and_remembers_nothing_in_the_config(self):
+        d = self.make()
+        before = copy.deepcopy(d.cfg.data)
+        self.assertEqual(d.handle({"cmd": "charge_full_once", "on": True}), {})
+        self.assertEqual(self.limit(), 100)
+        self.assertTrue(d.full_once)
+        self.assertTrue(d.status()["battery"]["full_once"])
+        self.assertEqual(d.cfg.data, before)
+        self.assertEqual(config.Config()["charge_limit"], 80)
+
+    def test_status_reports_false_when_off_and_nothing_without_a_battery(self):
+        d = self.make()
+        self.assertIs(d.status()["battery"]["full_once"], False)
+        shutil.rmtree(self.BAT)
+        self.assertEqual(d.status()["battery"], {})
+
+    def test_cancel_writes_the_saved_limit_back(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        d.handle({"cmd": "charge_full_once", "on": False})
+        self.assertEqual(self.limit(), 80)
+        self.assertFalse(d.full_once)
+        d.handle({"cmd": "charge_full_once", "on": False})        # nothing to cancel
+        self.assertEqual(self.limit(), 80)
+
+    def test_cancel_without_a_saved_limit_restores_what_the_hardware_held(self):
+        d = self.make()
+        d.cfg["charge_limit"] = None
+        put(self.BAT + "/charge_control_end_threshold", 65)
+        d.handle({"cmd": "charge_full_once", "on": True})
+        d.handle({"cmd": "charge_full_once", "on": True})        # starting twice keeps the first value
+        self.assertEqual(self.limit(), 100)
+        d.handle({"cmd": "charge_full_once", "on": False})
+        self.assertEqual(self.limit(), 65)
+
+    def test_it_ends_by_itself_when_the_battery_reports_full(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        d.tick()
+        self.assertEqual(self.limit(), 100)
+        put(self.BAT + "/status", "Full")
+        d.tick()
+        self.assertEqual(self.limit(), 80)
+        self.assertFalse(d.full_once)
+
+    def test_it_ends_by_itself_at_capacity_100(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        put(self.BAT + "/capacity", 100)
+        d.tick()
+        self.assertEqual(self.limit(), 80)
+        self.assertFalse(d.full_once)
+
+    def test_it_ends_by_itself_when_the_charger_is_unplugged(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        put(R + "/sys/class/power_supply/ADP0/online", 0)
+        d.tick()
+        self.assertEqual(self.limit(), 80)
+        self.assertFalse(d.full_once)
+        put(R + "/sys/class/power_supply/ADP0/online", 1)
+        d.tick()
+        self.assertEqual(self.limit(), 80)                       # the plug-in path writes the saved limit again
+
+    def test_set_charge_limit_while_on_turns_it_off_and_applies_the_new_limit(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        d.handle({"cmd": "set_charge_limit", "value": 60})
+        self.assertEqual(self.limit(), 60)
+        self.assertFalse(d.full_once)
+        self.assertEqual(config.Config()["charge_limit"], 60)
+        d.tick()
+        self.assertEqual(self.limit(), 60)
+
+    def test_a_refused_new_limit_keeps_it_on(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        with patch.object(hw, "set_charge_limit", side_effect=OSError("busy")), self.assertRaises(OSError):
+            d.handle({"cmd": "set_charge_limit", "value": 60})
+        self.assertTrue(d.full_once)
+
+    def test_every_rewrite_path_writes_100_while_on(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        put(self.BAT + "/charge_control_end_threshold", 55)       # the firmware dropped it
+        d.reapply()
+        self.assertEqual(self.limit(), 100)
+        put(self.BAT + "/charge_control_end_threshold", 55)
+        d.apply_extras()
+        self.assertEqual(self.limit(), 100)
+        d.last_ac = False                                         # a plug-in seen by the tick
+        put(self.BAT + "/charge_control_end_threshold", 55)
+        with patch.object(hw, "ac_online", return_value=True), patch.object(d, "maintain_full_once"):
+            d.tick()
+        self.assertEqual(self.limit(), 100)
+        self.assertEqual(config.Config()["charge_limit"], 80)
+
+    def test_reapply_with_the_charger_gone_ends_it(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        put(R + "/sys/class/power_supply/ADP0/online", 0)
+        d.reapply()
+        self.assertEqual(self.limit(), 80)
+        self.assertFalse(d.full_once)
+
+    def test_it_is_refused_on_battery_and_changes_nothing(self):
+        d = self.make()
+        put(R + "/sys/class/power_supply/ADP0/online", 0)
+        d.tick()
+        with self.assertRaisesRegex(ValueError, "^Connect the charger first$"):
+            d.handle({"cmd": "charge_full_once", "on": True})
+        self.assertFalse(d.full_once)
+        self.assertEqual(self.limit(), 80)
+        d.handle({"cmd": "charge_full_once", "on": False})        # cancelling is always fine
+        put(R + "/sys/class/power_supply/ADP0/online", 1)
+        d.tick()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        self.assertTrue(d.full_once)
+
+    def test_it_needs_a_battery_with_a_charge_limit(self):
+        d = self.make()
+        os.remove(self.BAT + "/charge_control_end_threshold")
+        with self.assertRaisesRegex(ValueError, "^Charge limit is not supported on this device$"):
+            d.handle({"cmd": "charge_full_once", "on": True})
+        self.assertFalse(d.full_once)
+        shutil.rmtree(self.BAT)
+        with self.assertRaisesRegex(ValueError, "^Charge limit is not supported on this device$"):
+            d.handle({"cmd": "charge_full_once", "on": True})
+
+    def test_it_is_not_persisted_across_a_restart(self):
+        d = self.make()
+        d.handle({"cmd": "charge_full_once", "on": True})
+        restarted = daemon.Daemon(config.Config())
+        self.assertFalse(restarted.full_once)
+        restarted.reapply(at_boot=True)
+        self.assertEqual(self.limit(), 80)
+
+    def test_a_wrongly_typed_flag_is_refused(self):
+        d = self.make()
+        for bad in (None, 1, "yes", [], {}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^Invalid value for on$"):
+                d.handle({"cmd": "charge_full_once", "on": bad})
+        self.assertFalse(d.full_once)
+
+    def test_the_command_line_starts_it(self):
+        with patch.object(client, "call") as call:
+            self.assertEqual(client.main(["charge", "full"]), 0)
+            call.assert_called_once_with("charge_full_once", on=True)
+            call.reset_mock()
+            self.assertEqual(client.main(["charge", "60"]), 0)
+            call.assert_called_once_with("set_charge_limit", value=60)
+        self.assertIn("charge full", client.USAGE)
+
 
 
 class TestBoot(Base):
@@ -5530,7 +7077,24 @@ class TestSelfUpdate(unittest.TestCase):
 
     def test_root_only_checks_the_file_and_every_folder_above_it(self):
         from boreas import update
-        self.assertTrue(update._root_only("/usr/bin/python3") or os.stat("/usr/bin/python3").st_uid != 0)
+        # a Nix build has no /usr/bin/python3: there only the made-up tree below is checked
+        if os.path.exists("/usr/bin/python3"):
+            self.assertTrue(update._root_only("/usr/bin/python3") or os.stat("/usr/bin/python3").st_uid != 0)
+        # a made-up tree /a/b/c, so the walk up to / is checked on every system
+        def tree(owners):
+            def fake_stat(path):
+                uid, mode = owners.get(path, (0, 0o755))
+                return os.stat_result((mode, 0, 0, 1, uid, 0, 0, 0, 0, 0))
+            return patch("boreas.update.os.stat", side_effect=fake_stat)
+        with patch("boreas.update.os.path.realpath", side_effect=lambda p: p):
+            with tree({}):
+                self.assertTrue(update._root_only("/a/b/c"))
+            with tree({"/a/b/c": (1000, 0o644)}):
+                self.assertFalse(update._root_only("/a/b/c"))     # the file is the user's
+            with tree({"/a": (0, 0o775)}):
+                self.assertFalse(update._root_only("/a/b/c"))     # a folder above is group-writable
+            with tree({"/": (0, 0o777)}):
+                self.assertFalse(update._root_only("/a/b/c"))     # / itself is checked too
         mine = os.path.join(TMP, "boreas-update")
         with open(mine, "w") as f:
             f.write("")
@@ -6201,7 +7765,7 @@ class TestAuraKeys(Base):
     def test_non_keys_missing_color2_resets_optional_fields(self):
         zones = [[1, 2, 3]] * 4
         for mode in aura.ALL_MODES:
-            if mode == aura.KEYS:
+            if mode in (aura.KEYS, aura.GRADIENT):  # a gradient needs both colors (TestPaintModes)
                 continue
             with self.subTest(mode=mode), patch.object(self.d, "apply_aura") as apply:
                 self.d.cfg["aura"] = {"mode": "breathe", "color": [1, 2, 3],
@@ -6243,11 +7807,11 @@ class TestAuraKeys(Base):
         self.assertEqual(len(self.packets()), 13)
 
     def test_key_color_errors_have_all_ten_translations(self):
-        from boreas.translations import MESSAGES, ORDER
+        from boreas.translations import ALL_LANGS, MESSAGES
         texts = ("per-key colors are not supported on this keyboard", "invalid key colors", "short Aura report write")
         for text in texts:
-            self.assertEqual(set(MESSAGES[text]), set(ORDER))
-            for language in ORDER:
+            self.assertEqual(set(MESSAGES[text]), set(ALL_LANGS))
+            for language in ALL_LANGS:
                 with patch.object(i18n, "current", language):
                     self.assertNotEqual(i18n.tr_msg(text), text, (text, language))
 
@@ -6416,7 +7980,8 @@ class TestAuraKeys(Base):
         d.handle({"cmd": "set_fan_led", "value": "mode"})
         self.assert_fan_packets((255, 0, 0), keys=game_colors, initialize=False)
         d.handle({"cmd": "kbd_profile_apply", "id": home})
-        self.assertEqual(self.packets(), [])  # selecting persistent lighting leaves the game on the keyboard
+        # selecting a profile wins over the game: its keys are on the keyboard now
+        self.assert_fan_packets((255, 0, 0), keys=persistent, initialize=False)
         d.follow_game(None)
         self.assertEqual(d.effective_aura()["keys"], persistent)
         self.assert_fan_packets((255, 0, 0), keys=persistent, initialize=False)
@@ -6440,7 +8005,7 @@ class TestAuraKeys(Base):
         d.follow_game(None)
         self.assertEqual(d.cfg["aura"]["keys"], expected)
 
-    def test_profile_selection_preserves_explicit_game_edit_until_game_exits(self):
+    def test_profile_selection_replaces_explicit_game_edit_and_stays_after_the_game(self):
         d = self.d
         self.set_keys(keys={"space": [1, 2, 3]})
         key = d.handle({"cmd": "kbd_profile_save", "name": "Home"})["id"]
@@ -6452,9 +8017,1801 @@ class TestAuraKeys(Base):
         edited = copy.deepcopy(d.effective_aura())
         self.packets()
         d.handle({"cmd": "kbd_profile_apply", "id": "2"})
-        self.assertEqual(self.packets(), [])
-        self.assertEqual(d.effective_aura(), edited)
+        self.assert_fan_packets((232, 232, 232), keys={"right_ctrl": [7, 8, 9]}, initialize=False)
+        self.assertNotEqual(d.effective_aura(), edited)
+        self.assertEqual(d.effective_aura()["keys"], {"right_ctrl": [7, 8, 9]})
         d.apply_extras()
-        self.assert_fan_packets((232, 232, 232), keys=edited["keys"])
+        self.assert_fan_packets((232, 232, 232), keys={"right_ctrl": [7, 8, 9]})
         d.follow_game(None)
         self.assertEqual(d.effective_aura()["keys"], {"right_ctrl": [7, 8, 9]})
+
+
+class TestGameRulesInService(GameDaemon):
+    """Any game, Steam app ids and program paths through the service with a fake /proc."""
+
+    def setUp(self):
+        super().setUp()
+        self.proc = tempfile.TemporaryDirectory()
+        self.addCleanup(self.proc.cleanup)
+        patcher = patch.object(games, "PROC", self.proc.name)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        games._env_cache.clear()
+        self.addCleanup(games._env_cache.clear)
+
+    def process(self, pid, comm, environ=b""):
+        path = os.path.join(self.proc.name, str(pid))
+        put(path + "/comm", comm)
+        put(path + "/status", f"Name:\t{comm}\nUid:\t1000\t1000\t1000\t1000")
+        with open(path + "/cmdline", "wb") as f:
+            f.write(comm.encode() + b"\0")
+        with open(path + "/environ", "wb") as f:
+            f.write(environ)
+        return path
+
+    def watch_once(self, d):
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            if now[0] > 1:
+                raise KeyboardInterrupt()
+
+        with patch.object(games, "scan_bounded", side_effect=games.scan), \
+                patch.object(d, "settle_sleep", side_effect=sleep), patch.object(d, "tick"), \
+                patch.object(daemon.time, "monotonic", side_effect=lambda: now[0]):
+            with self.assertRaises(KeyboardInterrupt):
+                d.watch()
+
+    def test_a_rule_for_one_game_wins_over_any_game(self):
+        d = self.make(mode=None)
+        d.cfg["game_profiles"] = []
+        d.handle({"cmd": "game_bind", "match": "@any", "mode": hw.TURBO})
+        d.handle({"cmd": "game_bind", "match": "game.exe", "mode": hw.SILENT})
+        generic = self.process(20, "launched", b"SteamAppId=730\0")
+        specific = self.process(10, "game.exe", b"SteamAppId=570\0")
+        self.watch_once(d)
+        self.assertEqual(d.game_active["match"], "game.exe")
+        self.assertEqual(self.running(), "quiet")
+        shutil.rmtree(specific)
+        self.watch_once(d)
+        self.assertEqual(d.game_active["match"], "@any")
+        self.assertEqual(self.running(), "performance")
+        shutil.rmtree(generic)
+        self.watch_once(d)
+        self.assertIsNone(d.game_active)
+        self.assertEqual(self.running(), "balanced")
+
+    def test_steam_rule_through_the_service(self):
+        d = self.make(mode=None)
+        d.cfg["game_profiles"] = []
+        d.handle({"cmd": "game_bind", "match": " @steam:730 ", "mode": hw.TURBO})
+        self.assertEqual(config.Config()["game_profiles"], [{"match": "@steam:730", "profile": None,
+                                                              "mode": hw.TURBO}])
+        self.process(10, "wine64-preload", b"STEAM_COMPAT_DATA_PATH=/s/steamapps/compatdata/730\0")
+        self.watch_once(d)
+        self.assertEqual(d.game_active["match"], "@steam:730")
+
+    def test_bad_rules_are_refused_and_any_can_be_removed(self):
+        d = self.make(mode=None)
+        before = copy.deepcopy(d.cfg["game_profiles"])
+        for match, error in (("@steam:abc", "Invalid Steam app ID"), ("@path:rel/x", "Invalid program path"),
+                             ("@what", "Invalid game executable name")):
+            for cmd in ("game_bind", "game_unbind"):
+                with self.subTest(match=match, cmd=cmd), self.assertRaisesRegex(ValueError, f"^{error}$"):
+                    d.handle({"cmd": cmd, "match": match})
+        self.assertEqual(d.cfg["game_profiles"], before)
+        d.handle({"cmd": "game_bind", "match": "@any", "mode": hw.TURBO})
+        d.handle({"cmd": "game_bind", "match": "@path:/opt/Game/bin"})
+        self.assertIn("@path:/opt/Game/bin", [b["match"] for b in config.Config()["game_profiles"]])
+        d.handle({"cmd": "game_unbind", "match": "@any"})
+        self.assertNotIn("@any", [b["match"] for b in config.Config()["game_profiles"]])
+
+
+class TestClientGameCommands(unittest.TestCase):
+    def test_game_add_list_and_remove(self):
+        status = {"game_profiles": [{"match": "@any", "profile": "1", "mode": None}]}
+        with patch.object(client, "call", side_effect=lambda cmd, **kw: status if cmd == "status" else {}) as call, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(client.main(["game", "add", "any", "--mode", "2"]), 0)
+            self.assertEqual(client.main(["game", "add", "steam:730"]), 0)
+            self.assertEqual(client.main(["game", "add", "path:/opt/g/bin", "--mode", "1"]), 0)
+            self.assertEqual(client.main(["game", "add", "Game.EXE"]), 0)
+            self.assertEqual(client.main(["game", "remove", "any"]), 0)
+            self.assertEqual(client.main(["game", "list"]), 0)
+        binds = [c for c in call.call_args_list if c.args[0] != "status"]
+        self.assertEqual([(c.args[0], c.kwargs) for c in binds], [
+            ("game_bind", {"match": "@any", "profile": "1", "mode": 2}),
+            ("game_bind", {"match": "@steam:730", "profile": None, "mode": None}),
+            ("game_bind", {"match": "@path:/opt/g/bin", "profile": None, "mode": 1}),
+            ("game_bind", {"match": "game.exe", "profile": None, "mode": None}),
+            ("game_unbind", {"match": "@any"})])
+        self.assertIn("game add", client.USAGE)
+
+    def test_bad_game_arguments_print_usage(self):
+        with patch.object(client, "call") as call, contextlib.redirect_stderr(io.StringIO()):
+            for args in (["game"], ["game", "add"], ["game", "add", "x", "--mode", "fast"],
+                         ["game", "add", "x", "--mode"], ["game", "remove"], ["game", "drop", "x"]):
+                with self.subTest(args=args):
+                    self.assertEqual(client.main(args), 2)
+        call.assert_not_called()
+
+
+class TestDisplayPrefs(unittest.TestCase):
+    """boreas/prefs.py: the window's temperature unit and tray choices. Display only: no hardware."""
+
+    def setUp(self):
+        from boreas import prefs
+        self.p = prefs
+        self.addCleanup(prefs.set_temp_unit, "c")
+
+    def test_celsius_to_fahrenheit(self):
+        self.assertEqual(self.p.c_to_f(0), 32)
+        self.assertEqual(self.p.c_to_f(100), 212)
+        self.assertEqual(self.p.c_to_f(67), 153)
+        self.assertEqual(self.p.c_to_f(-40), -40)
+
+    def test_unknown_unit_is_celsius(self):
+        self.assertEqual(self.p.set_temp_unit("x"), "c")
+        self.assertEqual(self.p.set_temp_unit(None), "c")
+        self.assertEqual(self.p.set_temp_unit("F"), "f")
+        self.assertEqual(self.p.TEMP_UNIT, "f")
+
+    def test_format(self):
+        self.p.set_temp_unit("c")
+        self.assertEqual(self.p.fmt_temp(67), "67°C")
+        self.assertEqual(self.p.fmt_temp(67, suffix=False), "67°")
+        self.assertEqual(self.p.temp_number(95), 95)
+        self.p.set_temp_unit("f")
+        self.assertEqual(self.p.fmt_temp(67), "153°F")
+        self.assertEqual(self.p.fmt_temp(67, suffix=False), "153°")
+        self.assertEqual(self.p.temp_number(95), 203)
+        self.assertEqual(self.p.temp_number(95, "c"), 95)       # an explicit unit wins
+        self.assertEqual(self.p.temp_unit_symbol(), "°F")
+        self.assertEqual(self.p.temp_unit_symbol("c"), "°C")
+
+    def test_service_message_in_the_shown_unit(self):
+        text = "CPU at 91 °C: this mode's 90 °C limit is not being held"
+        self.assertEqual(self.p.localize_text(text), text)
+        self.p.set_temp_unit("f")
+        shown = self.p.localize_text(text)
+        self.assertIn("196 °F", shown)
+        self.assertIn("194 °F", shown)
+        self.assertNotIn("°C", shown)
+        self.assertEqual(self.p.localize_text("Hedef 85 °C"), "Hedef 185 °F")
+        self.assertEqual(self.p.localize_text("CPU 91 °C'de"), "CPU 196 °F'de")
+        self.assertEqual(self.p.localize_text(""), "")
+
+    def test_settings_helpers(self):
+        class Fake:
+            def __init__(self, **v):
+                self.v = v
+
+            def value(self, key, default=None):
+                return self.v.get(key, default)
+        for raw, expected in (("true", True), (True, True), ("false", False), (False, False), (1, True),
+                              ("garbage", True)):
+            with self.subTest(raw=raw):
+                self.assertIs(self.p.get_bool(Fake(k=raw), "k", True), expected)
+        self.assertIs(self.p.get_bool(Fake(), "k", False), False)
+        self.assertEqual(self.p.tray_style(Fake(tray_style="dark")), "dark")
+        self.assertEqual(self.p.tray_style(Fake(tray_style="purple")), "color")
+        self.assertEqual(self.p.tray_style(Fake()), "color")
+        self.assertEqual(self.p.get_choice(Fake(k=3), "k", ("a",), "a"), "a")
+        self.assertIsNone(self.p.tray_mono("color"))
+        self.assertEqual(self.p.tray_mono("light"), "#ffffff")
+        self.assertEqual(self.p.tray_mono("dark"), "#1c1c1c")
+
+    def test_heat_band(self):
+        self.assertEqual(self.p.heat_band(79), 0)
+        self.assertEqual(self.p.heat_band(80), 1)
+        self.assertEqual(self.p.heat_band(89), 1)
+        self.assertEqual(self.p.heat_band(90), 2)
+        self.assertEqual(self.p.heat_band(None), 0)
+
+
+class TestAmbient(Base):
+    """Screen colors: the window sends a few colors (aura_frame), the service only checks and writes them."""
+
+    RED, BLUE = [255, 0, 0], [0, 0, 255]
+
+    def setUp(self):
+        super().setUp()
+        self.device = R + "/dev/hidraw1"
+        open(self.device, "wb").close()
+        self.now = [1000.0]
+        clock = patch.object(daemon.time, "monotonic", lambda: self.now[0])
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.d = daemon.Daemon(config.Config())
+
+    def packets(self):
+        with open(self.device, "rb") as f:
+            data = f.read()
+        open(self.device, "wb").close()
+        return [data[i:i + 64] for i in range(0, len(data), 64)]
+
+    @staticmethod
+    def slots(packets):
+        """The 178 direct colors of one write (without the initialize packet)."""
+        rgb = bytearray()
+        for packet in packets:
+            if packet[:3] == bytes([0x5D, 0xBC, 0]) and packet[3:9] == bytes(6):
+                continue                         # initialize
+            count = packet[7] if packet[4] == 1 else 11
+            rgb += packet[9:9 + count * 3]
+        return [tuple(rgb[i:i + 3]) for i in range(0, 178 * 3, 3)]
+
+    def key(self, slots, name):
+        from boreas import keylayout
+        return slots[keylayout.LAYOUTS["strix17"]["leds"][name][0]]
+
+    def frame(self, cols, later=1.0):
+        self.now[0] += later
+        return self.d.handle({"cmd": "aura_frame", "cols": cols})
+
+    def ambient(self, kind="perkey", color=(9, 8, 7)):
+        self.d.aura_probed = kind
+        self.d.handle({"cmd": "set_aura", "mode": "ambient", "color": list(color)})
+        return self.packets()
+
+    def test_offered_on_every_keyboard_and_saved(self):
+        for kind in ("perkey", "zones", "single", aura.TUF, None):
+            self.assertIn(aura.AMBIENT, aura.modes_for(kind), kind)
+        self.assertNotIn(aura.AMBIENT, aura.FOLLOW_MODES)
+        self.assertNotIn(aura.AMBIENT, aura.FAN_LED_MODES)   # follow_aura must not repaint it with the fallback
+        data = {"aura": {"mode": "ambient", "color": [1, 2, 3]}}
+        config.sanitize_aura(data)
+        self.assertEqual(data["aura"], {"mode": "ambient", "color": [1, 2, 3]})
+
+    def test_frame_is_refused_while_another_lighting_is_in_use(self):
+        self.d.aura_probed = "perkey"
+        self.assertEqual(self.frame([self.RED]), {"active": False})      # nothing set yet
+        self.d.handle({"cmd": "set_aura", "mode": "static", "color": [1, 2, 3]})
+        self.packets()
+        self.assertEqual(self.frame([self.RED]), {"active": False})
+        self.assertEqual(self.packets(), [])
+        status = self.d.status()
+        self.assertFalse(status["ambient_active"])
+        self.assertIsNone(status["ambient_age"])
+
+    def test_bad_payloads_are_refused(self):
+        self.ambient()
+        for bad in (None, [], [self.RED] * 33, [[256, 0, 0]], [[-1, 0, 0]], [[True, 0, 0]], [[1.0, 0, 0]],
+                    [[1, 2]], [[1, 2, 3, 4]], [255, 0, 0], [[[255, 0, 0]]], "red", {"0": self.RED}):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "^invalid key colors$"):
+                    self.frame(bad)
+        self.assertEqual(self.packets(), [])
+        self.assertEqual(self.frame([self.RED] * 32), {"active": True, "written": True})   # 32 columns is the most
+
+    def test_fallback_color_first_then_columns_on_a_per_key_keyboard(self):
+        sent = self.ambient()
+        slots = self.slots(sent)
+        self.assertEqual(self.key(slots, "esc"), (9, 8, 7))              # the saved color until a frame comes
+        self.assertEqual(self.d.cfg["aura"]["mode"], "ambient")
+        self.assertEqual(self.frame([self.RED, self.BLUE]), {"active": True, "written": True})
+        sent = self.packets()
+        self.assertNotEqual(sent[0][:9], bytes([0x5D, 0xBC, 0]) + bytes(6))  # already in direct mode
+        self.assertNotIn(bytes([0x5D, 0xB4]), [p[:2] for p in sent])       # never stored in the keyboard
+        slots = self.slots(sent)
+        for left in ("esc", "grave", "tab", "caps", "shift", "ctrl"):
+            self.assertEqual(self.key(slots, left), (255, 0, 0), left)
+        for right in ("num_minus", "num_plus", "num_enter", "num_period", "home"):
+            self.assertEqual(self.key(slots, right), (0, 0, 255), right)
+        self.assertEqual(self.key(slots, "lightbar"), (128, 0, 128))       # the mean
+        self.assertEqual(self.key(slots, "fan"), (232, 232, 232))          # the Fan key keeps the mode color
+        self.assertEqual(slots[106], (128, 0, 128))                        # unmapped slots: the mean
+        status = self.d.status()
+        self.assertTrue(status["ambient_active"])
+        self.assertEqual(status["ambient_age"], 0)
+        self.now[0] += 12
+        self.assertEqual(self.d.status()["ambient_age"], 12)
+
+    def test_rate_limit_and_small_changes_write_nothing(self):
+        self.ambient()
+        self.frame([self.RED, self.BLUE])
+        self.assertTrue(self.packets())
+        self.assertEqual(self.frame([self.BLUE, self.RED], later=0.05),          # too soon: the window retries
+                         {"active": True, "written": False, "retry": 0.03})
+        self.assertEqual(self.packets(), [])
+        self.assertEqual(self.frame([self.BLUE, self.RED], later=0.03), {"active": True, "written": True})  # the retry is written
+        self.assertTrue(self.packets())
+        self.frame([self.RED, self.BLUE])
+        self.packets()
+        self.assertEqual(self.frame([[250, 7, 0], [0, 0, 249]]), {"active": True, "written": True})  # under AURA_FOLLOW_STEP: shown
+        self.assertEqual(self.packets(), [])
+        self.frame([[247, 0, 0], self.BLUE])                                   # one channel moved 8
+        self.assertTrue(self.packets())
+        self.frame([self.RED])                                                 # fewer columns: written
+        self.assertEqual(self.key(self.slots(self.packets()), "home"), (255, 0, 0))
+
+    def test_fan_key_follows_a_mode_change_with_the_next_frame(self):
+        self.ambient()
+        self.frame([self.RED])
+        self.packets()
+        self.d.handle({"cmd": "set_mode", "mode": hw.TURBO})
+        self.d.tick()
+        self.assertEqual(self.packets(), [])        # follow_aura leaves screen colors alone
+        self.frame([self.RED])                       # same colors, new Fan key color
+        self.assertEqual(self.key(self.slots(self.packets()), "fan"), (255, 0, 0))
+
+    def test_the_same_colors_are_written_again_after_the_saved_color_was_put_back(self):
+        self.ambient()
+        self.frame([self.RED])
+        self.packets()
+        self.assertEqual(self.frame([self.RED]), {"active": True, "written": True})
+        self.assertEqual(self.packets(), [])                 # the keepalive of a still screen writes nothing
+        self.d.handle({"cmd": "set_aura", "mode": "ambient", "color": [0, 255, 0]})   # a new color
+        self.assertEqual(self.key(self.slots(self.packets()), "esc"), (0, 255, 0))
+        self.frame([self.RED])                               # the next keepalive brings the screen back
+        self.assertEqual(self.key(self.slots(self.packets()), "esc"), (255, 0, 0))
+
+    def test_zone_keyboard_gets_the_mean_color(self):
+        sent = self.ambient(kind="zones")
+        self.assertEqual([p[:2] for p in sent], [bytes([0x5D, 0xB3]), bytes([0x5D, 0xB5])])
+        self.assertEqual(tuple(sent[0][4:7]), (9, 8, 7))
+        self.frame([self.RED, self.BLUE])
+        sent = self.packets()
+        self.assertEqual([p[:2] for p in sent], [bytes([0x5D, 0xB3]), bytes([0x5D, 0xB5])])
+        self.assertEqual(tuple(sent[0][4:7]), (128, 0, 128))
+
+    def test_tuf_firmware_path_writes_one_unstored_line_less_often(self):
+        shutil.rmtree(R + "/sys/class/hidraw")
+        put(R + aura.TUF_RGB, "")
+        self.d.aura_probed = None
+        self.d.handle({"cmd": "set_aura", "mode": "ambient", "color": [9, 8, 7]})
+        self.assertEqual(get(R + aura.TUF_RGB), "0 0 9 8 7 1")
+        self.frame([self.RED, self.BLUE])
+        self.assertEqual(get(R + aura.TUF_RGB), "0 0 128 0 128 1")
+        self.assertEqual(self.frame([self.BLUE], later=0.1),           # within the TUF gap
+                         {"active": True, "written": False, "retry": 0.15})
+        self.assertEqual(get(R + aura.TUF_RGB), "0 0 128 0 128 1")
+        self.frame([self.BLUE], later=0.2)
+        self.assertEqual(get(R + aura.TUF_RGB), "0 0 0 0 255 1")
+
+    def test_a_battery_profile_takes_over_and_the_window_is_told_to_stop(self):
+        d = self.d
+        d.aura_probed = "zones"
+        d.cfg["kbd_profiles"] = {"1": {"name": "Saver", "aura": {"mode": "static", "color": [10, 0, 0]},
+                                       "brightness": 1}}
+        d.cfg["battery_kbd_profile"] = "1"
+        d.handle({"cmd": "set_aura", "mode": "ambient", "color": [9, 8, 7]})
+        self.assertEqual(self.frame([self.RED]), {"active": True, "written": True})
+        put(R + "/sys/class/power_supply/ADP0/online", 0)
+        d.tick()
+        self.packets()
+        self.assertEqual(self.frame([self.BLUE]), {"active": False})
+        self.assertEqual(self.packets(), [])
+        self.assertFalse(d.status()["ambient_active"])
+        put(R + "/sys/class/power_supply/ADP0/online", 1)
+        d.tick()
+        self.assertTrue(d.status()["ambient_active"])
+        self.assertEqual(self.frame([self.BLUE]), {"active": True, "written": True})
+
+    def test_a_game_profile_takes_over(self):
+        d = self.d
+        d.aura_probed = "zones"
+        d.cfg["kbd_profiles"] = {"1": {"name": "Game", "aura": {"mode": "static", "color": [0, 0, 200]},
+                                       "brightness": 2}}
+        d.handle({"cmd": "set_aura", "mode": "ambient", "color": [9, 8, 7]})
+        d.game_active = {"profile": "1"}
+        self.assertEqual(self.frame([self.RED]), {"active": False})
+        d.game_active = None
+        self.assertEqual(self.frame([self.RED]), {"active": True, "written": True})
+
+    def test_key_centers_run_left_to_right(self):
+        centers = aura.key_centers("strix17")
+        self.assertLess(centers["esc"], centers["f1"])
+        self.assertLess(centers["q"], centers["p"])
+        self.assertTrue(all(0 < c < 1 for c in centers.values()))
+        self.assertAlmostEqual(centers["up"], centers["down"])
+        self.assertEqual(aura.mean_color([[0, 0, 0], [255, 255, 255]]), (128, 128, 128))
+
+
+class TestBootSound(Base):
+    PATH = ARM + "/boot_sound/current_value"
+
+    def make(self):
+        d = daemon.Daemon(config.Config())
+        self.addCleanup(d.key_listener.stop)
+        return d
+
+    def test_status_reports_the_attribute_with_its_choices(self):
+        a = self.make().status()["attrs"]["boot_sound"]
+        self.assertEqual((a["current"], a["choices"], a["default"]), (0, [0, 1], None))
+
+    def test_set_writes_the_value_and_stores_nothing(self):
+        d = self.make()
+        self.assertEqual(d.handle({"cmd": "set_boot_sound", "value": 1}), {})
+        self.assertEqual(get(self.PATH), "1")
+        self.assertEqual(d.status()["attrs"]["boot_sound"]["current"], 1)
+        d.handle({"cmd": "set_boot_sound", "value": 0})
+        self.assertEqual(get(self.PATH), "0")
+        self.assertNotIn("boot_sound", config.Config().data)  # the firmware keeps it
+
+    def test_bad_values_are_refused_without_a_write(self):
+        d = self.make()
+        for bad in (2, -1, True, False, "1", None, 1.0, [1]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^Invalid boot sound setting$"):
+                d.handle({"cmd": "set_boot_sound", "value": bad})
+        self.assertEqual(get(self.PATH), "0")
+
+    def test_a_value_the_firmware_does_not_keep_is_an_error(self):
+        d = self.make()
+        with patch.object(hw, "write"), \
+                self.assertRaisesRegex(OSError, "^The firmware did not accept the boot sound setting$"):
+            d.handle({"cmd": "set_boot_sound", "value": 1})
+
+    def test_missing_attribute_hides_it_and_the_command_says_so(self):
+        shutil.rmtree(ARM + "/boot_sound")
+        d = self.make()
+        self.assertNotIn("boot_sound", d.status()["attrs"])
+        with self.assertRaisesRegex(ValueError, "^boot_sound is not available on this device$"):
+            d.handle({"cmd": "set_boot_sound", "value": 1})
+
+    def test_legacy_asus_nb_wmi_file_is_used_without_armoury(self):
+        shutil.rmtree(ARM + "/boot_sound")
+        put(R + hw.NB_WMI + "/boot_sound", 0)
+        d = self.make()
+        self.assertEqual(d.status()["attrs"]["boot_sound"]["current"], 0)
+        d.handle({"cmd": "set_boot_sound", "value": 1})
+        self.assertEqual(get(R + hw.NB_WMI + "/boot_sound"), "1")
+
+    def test_cli(self):
+        with patch.object(client, "call", return_value={}) as call:
+            self.assertEqual(client.main(["boot-sound", "on"]), 0)
+            call.assert_called_with("set_boot_sound", value=1)
+            self.assertEqual(client.main(["boot-sound", "off"]), 0)
+            call.assert_called_with("set_boot_sound", value=0)
+        with patch.object(client, "call") as call, contextlib.redirect_stderr(io.StringIO()):
+            for args in ([], ["1"], ["yes"], ["on", "off"]):
+                self.assertEqual(client.main(["boot-sound", *args]), 2)
+        call.assert_not_called()
+
+
+class TestHardwareSwitches(Base):
+    def make(self):
+        d = daemon.Daemon(config.Config())
+        self.addCleanup(d.key_listener.stop)
+        return d
+
+    def unplug_camera_interface(self, dev=CAM_DEV, interface="1.0"):
+        """What a switched-off port leaves: the device and its video interface are gone from sysfs."""
+        name = os.path.basename(dev)
+        os.remove(f"{R}/sys/bus/usb/devices/{name}:{interface}")
+        os.remove(f"{R}/sys/bus/usb/devices/{name}")
+        shutil.rmtree(R + dev)
+
+    def test_camera_ports_finds_the_internal_port_only(self):
+        self.assertEqual(hw.camera_ports(), [CAM_PORT])
+        self.assertTrue(hw.camera_enabled())
+
+    def test_camera_off_writes_disable_remembers_the_port_and_survives_its_disappearance(self):
+        d = self.make()
+        d.handle({"cmd": "set_device", "name": "camera", "enabled": False})
+        self.assertEqual(get(R + CAM_PORT + "/disable"), "1")
+        self.assertEqual(get(R + EXT_PORT + "/disable"), "0")
+        c = config.Config()
+        self.assertEqual((c["camera_off"], c["camera_ports"]), (True, [CAM_PORT]))
+        self.unplug_camera_interface()
+        self.assertEqual(hw.camera_ports(), [])
+        self.assertIs(d.status()["devices"]["camera"], False)
+        # switching off again (a double click, a reapply) is not an error and keeps the port
+        d.handle({"cmd": "set_device", "name": "camera", "enabled": False})
+        self.assertEqual(config.Config()["camera_ports"], [CAM_PORT])
+        d.handle({"cmd": "set_device", "name": "camera", "enabled": True})
+        self.assertEqual(get(R + CAM_PORT + "/disable"), "0")
+        c = config.Config()
+        self.assertEqual((c["camera_off"], c["camera_ports"]), (False, []))
+
+    def test_a_second_camera_already_off_is_kept_in_the_list(self):
+        port2 = CAM_PORT.replace("port1", "port2")
+        usb_camera(CAM_DEV.replace("3-1", "3-2"), port2, "not used")
+        d = self.make()
+        d.cfg["camera_ports"] = [port2]
+        put(R + port2 + "/disable", 1)
+        self.unplug_camera_interface(CAM_DEV.replace("3-1", "3-2"))
+        d.handle({"cmd": "set_device", "name": "camera", "enabled": False})
+        self.assertEqual(sorted(config.Config()["camera_ports"]), sorted([CAM_PORT, port2]))
+        d.handle({"cmd": "set_device", "name": "camera", "enabled": True})
+        self.assertEqual((get(R + CAM_PORT + "/disable"), get(R + port2 + "/disable")), ("0", "0"))
+
+    def test_reapply_switches_the_camera_off_again_after_resume(self):
+        d = self.make()
+        d.handle({"cmd": "set_device", "name": "camera", "enabled": False})
+        put(R + CAM_PORT + "/disable", 0)       # the port came back on with the resume
+        with patch.object(daemon, "log"):
+            d.apply_extras()
+        self.assertEqual(get(R + CAM_PORT + "/disable"), "1")
+        self.unplug_camera_interface()          # still off at the next resume: no error
+        with patch.object(daemon, "log"):
+            d.apply_extras()
+        self.assertEqual(d.notice, "")
+        self.assertEqual(get(R + CAM_PORT + "/disable"), "1")
+
+    def test_camera_left_on_is_not_touched_at_reapply(self):
+        d = self.make()
+        with patch.object(hw, "set_camera") as set_camera, patch.object(daemon, "log"):
+            d.apply_extras()
+        set_camera.assert_not_called()
+        self.assertEqual(d.notice, "")
+
+    def test_no_camera(self):
+        shutil.rmtree(R + "/sys/bus/usb")
+        d = self.make()
+        self.assertIsNone(d.status()["devices"]["camera"])
+        self.assertNotIn("camera", d.status()["key_actions"])
+        with self.assertRaisesRegex(ValueError, "^No camera found$"):
+            d.handle({"cmd": "set_device", "name": "camera", "enabled": False})
+        self.assertFalse(config.Config()["camera_off"])
+
+    def test_stored_camera_ports_are_sanitized(self):
+        hostile = ["../../etc/passwd", "/etc/boreas", "sys/devices/x/usb1-port1",
+                   "/sys/devices/../../etc/usb1-port1", "/sys/devices/a//usb1-port1", "/sys/devices/a/usb1-port1/x",
+                   "/sys/devices/a/usb1-port1\n", 5, None, ["x"], CAM_PORT, CAM_PORT]
+        hostile += [f"/sys/devices/p/usb1-port{i}" for i in range(10)]
+        with open(os.environ["BOREAS_CONFIG"], "w") as f:
+            json.dump({"camera_ports": hostile, "camera_off": "yes", "status_led": 1,
+                       "status_led_control": "true"}, f)
+        c = config.Config()
+        self.assertEqual(c["camera_ports"], [CAM_PORT] + [f"/sys/devices/p/usb1-port{i}" for i in range(7)])
+        self.assertEqual((c["camera_off"], c["status_led"], c["status_led_control"]), (False, None, False))
+        with open(os.environ["BOREAS_CONFIG"], "w") as f:
+            json.dump({"camera_ports": "nope"}, f)
+        self.assertEqual(config.Config()["camera_ports"], [])
+
+    def test_a_remembered_port_is_checked_again_before_every_write(self):
+        # matches the pattern but is a link that leads elsewhere, or has no disable file
+        outside = TMP + "/outside"
+        os.makedirs(outside, exist_ok=True)
+        put(outside + "/disable", 0)
+        link_port = "/sys/devices/pci0000:00/fake/usb9-port1"
+        os.makedirs(os.path.dirname(R + link_port), exist_ok=True)
+        os.symlink(outside, R + link_port)
+        bare = "/sys/devices/pci0000:00/bare/usb8-port1"
+        os.makedirs(R + bare)
+        d = self.make()
+        d.cfg["camera_ports"] = [link_port, bare]
+        d.handle({"cmd": "set_device", "name": "camera", "enabled": False})
+        self.assertEqual(get(outside + "/disable"), "0")
+        self.assertFalse(os.path.exists(R + bare + "/disable"))
+        self.assertEqual(config.Config()["camera_ports"], [CAM_PORT])
+
+    def test_touchpad_off_and_on_switches_its_own_nodes_only_and_is_not_stored(self):
+        d = self.make()
+        self.assertIs(d.status()["devices"]["touchpad"], True)
+        d.handle({"cmd": "set_device", "name": "touchpad", "enabled": False})
+        inp = R + "/sys/class/input"
+        self.assertEqual((get(inp + "/input17/inhibited"), get(inp + "/input16/inhibited"),
+                          get(inp + "/input20/inhibited")), ("1", "1", "0"))
+        self.assertIs(d.status()["devices"]["touchpad"], False)
+        d.handle({"cmd": "set_device", "name": "touchpad", "enabled": True})
+        self.assertEqual((get(inp + "/input17/inhibited"), get(inp + "/input16/inhibited")), ("0", "0"))
+        stored = json.dumps(config.Config().data)
+        self.assertNotIn("touchpad", stored)
+        self.assertNotIn("touchscreen", stored)
+
+    def test_a_mouse_of_another_device_is_never_a_companion(self):
+        shutil.rmtree(R + "/sys/class/input")
+        put(R + "/sys/class/input/input17/name", "Touchpad")   # no device behind it (a plain directory)
+        put(R + "/sys/class/input/input17/inhibited", 0)
+        put(R + "/sys/class/input/input18/name", "Mouse")
+        put(R + "/sys/class/input/input18/inhibited", 0)
+        hw.set_input_enabled("touchpad", False)
+        self.assertEqual(get(R + "/sys/class/input/input18/inhibited"), "0")
+
+    def test_touchscreen(self):
+        d = self.make()
+        self.assertIsNone(d.status()["devices"]["touchscreen"])
+        with self.assertRaisesRegex(ValueError, "^No touchscreen found$"):
+            d.handle({"cmd": "set_device", "name": "touchscreen", "enabled": False})
+        input_node(31, "/sys/devices/x/0018:04F3:2C82.0003", "ELAN9008:00 04F3:2C82 Stylus", properties=2)
+        input_node(32, "/sys/devices/x/0003:056A:0001.0004", "Wacom Pen", properties=2)
+        self.assertIsNone(d.status()["devices"]["touchscreen"])
+        input_node(30, "/sys/devices/x/0018:04F3:2C82.0003", "ELAN9008:00 04F3:2C82", properties=2)
+        self.assertIs(d.status()["devices"]["touchscreen"], True)
+        d.handle({"cmd": "set_device", "name": "touchscreen", "enabled": False})
+        self.assertEqual(get(R + "/sys/class/input/input30/inhibited"), "1")
+        self.assertEqual(get(R + "/sys/class/input/input31/inhibited"), "0")
+        self.assertEqual(get(R + "/sys/class/input/input17/inhibited"), "0")
+        self.assertIs(d.status()["devices"]["touchscreen"], False)
+
+    def test_bad_requests(self):
+        d = self.make()
+        for name in ("Camera", "mouse", "", None, 1, ["camera"]):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "^Invalid device name$"):
+                d.handle({"cmd": "set_device", "name": name, "enabled": False})
+        for enabled in ("yes", 1, 0, None, "false"):
+            with self.subTest(enabled=enabled), self.assertRaisesRegex(ValueError, "^Invalid device setting$"):
+                d.handle({"cmd": "set_device", "name": "camera", "enabled": enabled})
+        self.assertEqual(get(R + CAM_PORT + "/disable"), "0")
+
+    def test_status_shape(self):
+        self.assertEqual(self.make().status()["devices"], {"camera": True, "touchpad": True, "touchscreen": None})
+
+    def test_cli(self):
+        with patch.object(client, "call", return_value={}) as call:
+            for device in ("camera", "touchpad", "touchscreen"):
+                for word, on in (("on", True), ("off", False)):
+                    self.assertEqual(client.main([device, word]), 0)
+                    call.assert_called_with("set_device", name=device, enabled=on)
+        with patch.object(client, "call") as call, contextlib.redirect_stderr(io.StringIO()):
+            for args in (["camera"], ["camera", "1"], ["touchpad", "on", "now"], ["mouse", "on"]):
+                self.assertEqual(client.main(args), 2)
+        call.assert_not_called()
+
+
+class TestStatusLed(Base):
+    DBG = R + hw.DEBUGFS_WMI
+
+    def setUp(self):
+        super().setUp()
+        self.answer("DSTS(0x600c2) = 0x10007")
+
+    def answer(self, dsts):
+        put(self.DBG + "/dsts", dsts)
+        put(self.DBG + "/devs", "DEVS(0x600c2, 0x0) = 0x1")
+
+    def make(self, control=True):
+        d = daemon.Daemon(config.Config())
+        self.addCleanup(d.key_listener.stop)
+        d.cfg["status_led_control"] = control
+        return d
+
+    def test_presence_bit_and_state(self):
+        for text, expected in (("DSTS(0x600c2) = 0x10007", True), ("DSTS(0x600c2) = 0x10000", False),
+                               ("DSTS(0x600c2) = 0x7", None), ("DSTS(0x600c2) = 0", None),
+                               ("DSTS(0x600c2) = 0xfffffffe", None), ("DSTS(0x600c2) = 0xffffffff", None),
+                               ("garbage", None)):
+            with self.subTest(text=text):
+                self.answer(text)
+                self.assertEqual(hw.status_led(), expected)
+        with patch.object(hw, "write", side_effect=PermissionError(1, "Operation not permitted")):
+            self.assertIsNone(hw.status_led())      # debugfs locked down (kernel lockdown): no row
+        shutil.rmtree(self.DBG)
+        self.assertIsNone(hw.status_led())
+
+    def test_only_the_whitelisted_device_and_values(self):
+        for devid in (0, 0x00120057, 0x000600C3, hw.STATUS_LED_DEVID + 1 << 4):
+            with self.subTest(devid=devid), self.assertRaises(ValueError):
+                hw.wmi_dsts(devid)
+            with self.assertRaises(ValueError):
+                hw.wmi_devs(devid, 0)
+        with self.assertRaises(ValueError):
+            hw.wmi_devs(hw.STATUS_LED_DEVID, 1)
+
+    def test_set_writes_the_device_id_and_parameter_and_reads_back(self):
+        real_devs = hw.wmi_devs
+
+        def devs(devid, param):
+            result = real_devs(devid, param)
+            self.answer(f"DSTS(0x600c2) = {0x10000 | param:#x}")    # what the firmware would report now
+            return result
+        with patch.object(hw, "wmi_devs", side_effect=devs):
+            hw.set_status_led(False)
+        self.assertEqual(get(self.DBG + "/dev_id"), "0x000600c2")
+        self.assertEqual(get(self.DBG + "/ctrl_param"), "0")
+        self.assertIs(hw.status_led(), False)
+        with self.assertRaisesRegex(OSError, "^The firmware did not change the status LEDs$"):
+            hw.set_status_led(True)                 # the fake firmware ignores this one
+        with self.assertRaisesRegex(ValueError, "^Invalid status LED setting$"):
+            hw.set_status_led(1)
+        self.answer("DSTS(0x600c2) = 0x7")
+        with self.assertRaisesRegex(ValueError, "^Status LEDs are not available on this laptop$"):
+            hw.set_status_led(True)
+
+    def test_without_the_opt_in_nothing_touches_debugfs(self):
+        d = self.make(control=False)
+        d.cfg["status_led"] = False
+        with patch.object(hw, "_wmi_call") as wmi, patch.object(daemon, "log"):
+            self.assertIsNone(d.status()["status_led"])
+            self.assertIs(d.status()["status_led_control"], False)
+            d.apply_extras()
+            with self.assertRaisesRegex(ValueError, "^Status LED control is not enabled$"):
+                d.handle({"cmd": "set_status_led", "value": False})
+        wmi.assert_not_called()
+        self.assertFalse(os.path.exists(self.DBG + "/dev_id"))
+        self.assertEqual(config.DEFAULT["status_led_control"], False)
+        self.assertIsNone(config.DEFAULT["status_led"])
+
+    def test_command_persists_and_reapply_writes_it_again(self):
+        d = self.make()
+        with patch.object(hw, "set_status_led") as led:
+            d.handle({"cmd": "set_status_led", "value": False})
+            led.assert_called_once_with(False)
+            self.assertIs(config.Config()["status_led"], False)
+            self.assertIs(d.status()["status_led"], False)
+            led.reset_mock()
+            d.apply_extras()
+            led.assert_called_once_with(False)
+        for bad in (1, 0, "on", None, [True]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^Invalid status LED setting$"):
+                d.handle({"cmd": "set_status_led", "value": bad})
+
+    def test_status_reads_the_firmware_once(self):
+        d = self.make()
+        with patch.object(hw, "status_led", return_value=True) as read:
+            for _ in range(3):
+                self.assertIs(d.status()["status_led"], True)
+        read.assert_called_once()
+
+    def test_opt_in_and_back_restores_the_leds(self):
+        d = self.make(control=False)
+        d.handle({"cmd": "set_status_led_control", "value": True})
+        self.assertTrue(config.Config()["status_led_control"])
+        self.assertIs(d.status()["status_led"], True)
+        with patch.object(hw, "set_status_led") as led:
+            d.handle({"cmd": "set_status_led", "value": False})
+            led.reset_mock()
+            d.handle({"cmd": "set_status_led_control", "value": False})
+            led.assert_called_once_with(True)
+        c = config.Config()
+        self.assertEqual((c["status_led_control"], c["status_led"]), (False, None))
+        self.assertIsNone(d.status()["status_led"])
+        for bad in (1, "yes", None):
+            with self.assertRaisesRegex(ValueError, "^Invalid status LED setting$"):
+                d.handle({"cmd": "set_status_led_control", "value": bad})
+
+    def test_cli(self):
+        with patch.object(client, "call", return_value={}) as call:
+            for args, expected in ((["enable"], ("set_status_led_control", True)),
+                                   (["disable"], ("set_status_led_control", False)),
+                                   (["on"], ("set_status_led", True)), (["off"], ("set_status_led", False))):
+                self.assertEqual(client.main(["status-led", *args]), 0)
+                call.assert_called_with(expected[0], value=expected[1])
+        with patch.object(client, "call") as call, contextlib.redirect_stderr(io.StringIO()):
+            for args in ([], ["1"], ["on", "off"]):
+                self.assertEqual(client.main(["status-led", *args]), 2)
+        call.assert_not_called()
+
+
+class TestBacklight(Base):
+    def make(self):
+        d = daemon.Daemon(config.Config())
+        self.addCleanup(d.key_listener.stop)
+        return d
+
+    def test_shape_and_firmware_first(self):
+        put(R + "/sys/class/backlight/amdgpu_bl1/type", "raw")
+        put(R + "/sys/class/backlight/amdgpu_bl1/brightness", 10)
+        put(R + "/sys/class/backlight/amdgpu_bl1/max_brightness", 255)
+        self.assertEqual(hw.backlight(), {"name": "nvidia_wmi_ec_backlight", "brightness": 100, "max": 100,
+                                          "percent": 100})
+        shutil.rmtree(R + BACKLIGHT)
+        self.assertEqual(hw.backlight()["name"], "amdgpu_bl1")
+
+    def test_percent_is_written_never_zero_and_bad_values_refused(self):
+        d = self.make()
+        d.handle({"cmd": "set_backlight", "percent": 50})
+        self.assertEqual(get(R + BACKLIGHT + "/brightness"), "50")
+        put(R + BACKLIGHT + "/max_brightness", 255)
+        d.handle({"cmd": "set_backlight", "percent": 5})
+        self.assertEqual(get(R + BACKLIGHT + "/brightness"), "13")
+        put(R + BACKLIGHT + "/max_brightness", 3)
+        d.handle({"cmd": "set_backlight", "percent": 5})
+        self.assertEqual(get(R + BACKLIGHT + "/brightness"), "1")
+        for bad in (0, 4, 101, -5, True, "50", None, 50.0):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^Invalid brightness$"):
+                d.handle({"cmd": "set_backlight", "percent": bad})
+        self.assertEqual(get(R + BACKLIGHT + "/brightness"), "1")
+        self.assertNotIn("backlight", json.dumps(config.Config().data))
+
+    def test_no_backlight(self):
+        shutil.rmtree(R + "/sys/class/backlight")
+        d = self.make()
+        self.assertIsNone(d.status()["backlight"])
+        with self.assertRaisesRegex(ValueError, "^No display backlight found$"):
+            d.handle({"cmd": "set_backlight", "percent": 50})
+
+    def test_cli(self):
+        with patch.object(client, "call", return_value={}) as call:
+            self.assertEqual(client.main(["brightness", "40"]), 0)
+            call.assert_called_with("set_backlight", percent=40)
+        with patch.object(client, "call") as call, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(client.main(["brightness"]), 2)
+            self.assertEqual(client.main(["brightness", "half"]), 2)
+        call.assert_not_called()
+
+
+class TestKeyActions(Base):
+    def setUp(self):
+        super().setUp()
+        self.d = daemon.Daemon(config.Config())
+        self.addCleanup(self.d.key_listener.stop)
+        logger = patch.object(daemon, "log")
+        self.log = logger.start()
+        self.addCleanup(logger.stop)
+        self.now = 100.0
+        clock = patch.object(daemon.time, "monotonic", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def press(self, code, kind="nkey", value=1):
+        self.now += 1   # past the debounce
+        self.d.key_listener.dispatch(kind, struct.pack("llHHi", 0, 0, 1, code, value))
+
+    def events(self):
+        return [{k: v for k, v in e.items() if k != "seq"} for e in self.d.key_events]
+
+    def test_code_table_per_device(self):
+        seen = []
+        listener = keys.Listener(seen.append, lambda: None, lambda m: None, lambda: None)
+        for kind, code in (("nkey", 148), ("nkey", 203), ("nkey", 202), ("wmi", 202), ("wmi", 470),
+                           ("wmi", 203), ("nkey", 470), ("wmi", 148), ("nkey", 465), ("wmi", 465), ("nkey", 999),
+                           ("other", 148)):
+            listener.dispatch(kind, struct.pack("llHHi", 0, 0, 1, code, 1))
+        for value in (0, 2):
+            listener.dispatch("nkey", struct.pack("llHHi", 0, 0, 1, 202, value))
+        # 465 on the N-KEY device is Fn+Esc (the Fn lock lane); nothing else unmapped gets through
+        self.assertEqual(seen, ["rog", "fan", "aura", "rog", "fan", "aura", "fnesc"])
+
+    def test_config_defaults_choices_and_sanitizing(self):
+        self.assertEqual(config.KEY_ACTIONS["rog_key"], config.KEY_ACTIONS["aura_key"])
+        self.assertEqual(len(config.KEY_ACTIONS["aura_key"]), 11)
+        self.assertEqual(config.KEY_ACTIONS["fan_key"], ("next_mode", "none"))
+        self.assertEqual(self.d.cfg["aura_key"], "none")
+        for bad in (None, [], {}, True, 4, "bad", "next"):
+            self.d.cfg["aura_key"] = bad
+            self.d.cfg.save()
+            self.assertEqual(config.Config()["aura_key"], "none")
+        for value in config.KEY_ACTIONS["aura_key"]:
+            for key in ("rog_key", "aura_key"):
+                self.d.cfg[key] = value
+                self.d.cfg.save()
+                self.assertEqual(config.Config()[key], value)
+
+    def test_set_aura_key_command(self):
+        for value in config.KEY_ACTIONS["aura_key"]:
+            self.d.handle({"cmd": "set_aura_key", "value": value})
+            self.assertEqual(config.Config()["aura_key"], value)
+            self.assertEqual(self.d.status()["aura_key"], value)
+        for bad in ("next", "bad", [], {}, None, True, 1):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "^Invalid value for aura_key$"):
+                self.d.handle({"cmd": "set_aura_key", "value": bad})
+
+    def test_aura_key_none_by_default_does_nothing(self):
+        self.press(202)
+        self.press(203, "wmi")
+        self.assertEqual(self.d.key_seq, 0)
+        self.assertEqual(self.d.key_last_press, {})
+
+    def test_overdrive_toggles_and_reports(self):
+        self.d.cfg["aura_key"] = "overdrive"
+        path = ARM + "/panel_overdrive/current_value"
+        self.press(202)
+        self.assertEqual(get(path), "0")
+        self.press(203, "wmi")
+        self.assertEqual(get(path), "1")
+        self.assertEqual(self.events(), [{"action": "overdrive", "value": 0}, {"action": "overdrive", "value": 1}])
+        self.assertEqual(config.Config()["overdrive"], 1)
+
+    def test_overdrive_missing_or_unreadable_does_nothing(self):
+        self.d.cfg["rog_key"] = "overdrive"
+        put(ARM + "/panel_overdrive/current_value", "")
+        self.press(148)
+        self.assertEqual(get(ARM + "/panel_overdrive/current_value"), "")
+        shutil.rmtree(ARM + "/panel_overdrive")
+        self.press(148)
+        self.assertEqual(self.d.key_seq, 0)
+        self.assertEqual(self.d.notice, "")
+
+    def test_keyboard_brightness_cycles(self):
+        self.d.cfg["aura_key"] = "kbd_brightness"
+        levels = []
+        for _ in range(5):
+            self.press(202)
+            levels.append(int(get(R + hw.KBD_LED + "/brightness")))
+        self.assertEqual(levels, [0, 1, 2, 3, 0])
+        self.assertEqual(self.events()[-1], {"action": "kbd_brightness", "value": 0, "max": 3})
+        self.assertEqual(config.Config()["kbd_brightness"], 0)
+        shutil.rmtree(R + hw.KBD_LED)
+        self.press(202)
+        self.assertEqual(len(self.events()), 5)
+
+    def next_effects(self, kind, start, count):
+        self.d.cfg["aura_key"] = "next_effect"
+        self.d.cfg["aura"] = start
+        seen = []
+        with patch.object(self.d, "aura_kind", return_value=kind), \
+                patch.object(aura, "available", return_value=True), patch.object(self.d, "apply_aura"):
+            for _ in range(count):
+                self.press(202)
+                seen.append(self.d.cfg["aura"]["mode"])
+        return seen
+
+    def test_next_effect_cycles_the_effects_only(self):
+        start = {"mode": "static", "color": [1, 2, 3], "color2": None, "speed": "fast"}
+        seen = self.next_effects("perkey", start, 13)
+        self.assertEqual(seen, ["breathe", "cycle", "rainbow", "star", "rain", "highlight", "laser", "ripple",
+                                "strobe", "comet", "flash", "static", "breathe"])
+        self.assertEqual((self.d.cfg["aura"]["color"], self.d.cfg["aura"]["speed"]), ([1, 2, 3], "fast"))
+        self.assertEqual(self.events()[-1], {"action": "next_effect", "value": "breathe"})
+
+    def test_next_effect_from_keys_none_and_other_kinds(self):
+        keys_mode = {"mode": "keys", "color": [1, 2, 3], "keys": {}}
+        self.assertEqual(self.next_effects("perkey", keys_mode, 1), ["static"])
+        self.d.key_events.clear()
+        self.assertEqual(self.next_effects("single", None, 5), ["static", "breathe", "cycle", "strobe", "static"])
+        self.assertEqual(self.next_effects(aura.TUF, {"mode": "heatmap", "color": [0, 0, 0]}, 2),
+                         ["static", "breathe"])
+
+    def test_next_effect_without_a_keyboard_does_nothing(self):
+        self.d.cfg["aura_key"] = "next_effect"
+        with patch.object(aura, "available", return_value=False), patch.object(self.d, "apply_aura") as apply:
+            self.press(202)
+        apply.assert_not_called()
+        self.assertEqual(self.d.key_seq, 0)
+
+    def test_session_actions_only_send_an_event(self):
+        for action in ("mic_mute", "speaker_mute", "refresh_rate"):
+            self.d.cfg["rog_key"] = action
+            with patch.object(hw, "write") as write:
+                self.press(148)
+            write.assert_not_called()
+        self.assertEqual([e["action"] for e in self.events()], ["mic_mute", "speaker_mute", "refresh_rate"])
+        self.assertEqual(self.d.open_counter, 0)
+
+    def test_camera_and_touchpad_use_the_switches(self):
+        self.d.cfg["aura_key"] = "camera"
+        self.press(202)
+        self.assertEqual(get(R + CAM_PORT + "/disable"), "1")
+        self.assertTrue(config.Config()["camera_off"])
+        self.d.cfg["aura_key"] = "touchpad"
+        self.press(202)
+        self.assertEqual(get(R + "/sys/class/input/input17/inhibited"), "1")
+        self.press(202)
+        self.assertEqual(get(R + "/sys/class/input/input17/inhibited"), "0")
+        self.assertEqual(self.events(), [{"action": "camera", "value": False}, {"action": "touchpad", "value": False},
+                                         {"action": "touchpad", "value": True}])
+
+    def test_a_failing_action_is_a_notice_not_an_exception(self):
+        self.d.cfg["rog_key"] = "kbd_brightness"
+        with patch.object(hw, "write", side_effect=OSError("EIO")):
+            self.press(148)
+        self.assertIn("Could not apply kbd_brightness", self.d.notice)
+        self.assertEqual(self.d.key_seq, 0)
+
+    def test_debounce_and_a_key_without_a_setting(self):
+        self.d.cfg["rog_key"] = "mic_mute"
+        self.press(148)
+        self.d.key_listener.dispatch("nkey", struct.pack("llHHi", 0, 0, 1, 148, 1))  # same instant
+        self.assertEqual(self.d.key_seq, 1)
+        self.d.key_pressed("fnesc")                   # no fnesc_key setting: ignored
+        self.assertEqual(self.d.key_seq, 1)
+
+    def test_fan_key_next_mode_keeps_the_delayed_path(self):
+        self.press(203)
+        self.assertEqual(len(self.d.fan_presses), 1)
+        self.assertEqual(self.d.key_seq, 0)
+
+    def test_wait_key_events(self):
+        self.assertEqual(self.d.wait_key(0, 0), {"open": 0})
+        self.assertEqual(self.d.wait_key(0, 0, 0), {"open": 0, "seq": 0, "events": []})
+        self.d.emit_key_event("mic_mute")
+        self.d.emit_key_event("overdrive", value=1)
+        self.assertEqual(self.d.handle({"cmd": "wait_key", "since": 0, "since_seq": 1, "timeout": 0}),
+                         {"open": 0, "seq": 2, "events": [{"seq": 2, "action": "overdrive", "value": 1}]})
+        for _ in range(20):
+            self.d.emit_key_event("mic_mute")
+        reply = self.d.wait_key(0, 0, 0)
+        self.assertEqual(len(reply["events"]), daemon.KEY_EVENTS_KEPT)
+        self.assertEqual(reply["events"][0]["seq"], 22 - daemon.KEY_EVENTS_KEPT + 1)
+        # a client that holds a newer number (the service restarted) gets an answer at once
+        with patch.object(self.d.key_condition, "wait") as wait:
+            self.assertEqual(self.d.wait_key(0, 25, 99)["seq"], 22)
+        wait.assert_not_called()
+        for bad in (-1, "x", True, 1.5):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.d.handle({"cmd": "wait_key", "since": 0, "since_seq": bad, "timeout": 0})
+
+    def test_wait_key_wakes_on_a_new_event(self):
+        result = []
+        waiting = threading.Event()
+        real_wait = self.d.key_condition.wait
+
+        def wait(timeout=None):
+            waiting.set()
+            return real_wait(timeout)
+        with patch.object(self.d.key_condition, "wait", side_effect=wait):
+            thread = threading.Thread(target=lambda: result.append(self.d.wait_key(0, 2, 0)))
+            thread.start()
+            self.assertTrue(waiting.wait(1))
+            self.d.cfg["rog_key"] = "speaker_mute"
+            self.press(148)
+            thread.join(1)
+        self.assertEqual(result, [{"open": 0, "seq": 1, "events": [{"seq": 1, "action": "speaker_mute"}]}])
+
+    def test_status_lists_the_service_actions_available(self):
+        with patch.object(aura, "available", return_value=True):
+            actions = self.d.status()["key_actions"]
+        self.assertEqual(set(actions), {"open", "next_mode", "none", "overdrive", "kbd_brightness",
+                                        "next_effect", "camera", "touchpad"})
+        shutil.rmtree(ARM + "/panel_overdrive")
+        shutil.rmtree(R + hw.KBD_LED)
+        shutil.rmtree(R + "/sys/class/input")
+        with patch.object(aura, "available", return_value=False):
+            actions = self.d.status()["key_actions"]
+        self.assertEqual(set(actions), {"open", "next_mode", "none", "camera"})
+
+    def test_cli_key_command(self):
+        with patch.object(client, "call", return_value={}) as call:
+            for which in ("rog", "aura"):
+                for word in ("open", "next", "none", "mic-mute", "speaker-mute", "camera", "touchpad", "overdrive",
+                             "refresh-rate", "kbd-brightness", "next-effect"):
+                    self.assertEqual(client.main(["key", which, word]), 0)
+                    call.assert_called_with(f"set_{which}_key", value=keys_actions_cli(word))
+            self.assertEqual(client.main(["key", "fan", "next"]), 0)
+            call.assert_called_with("set_fan_key", value="next_mode")
+        with patch.object(client, "call") as call, contextlib.redirect_stderr(io.StringIO()):
+            for args in ([], ["rog"], ["rog", "next_mode"], ["fan", "mic-mute"], ["fnesc", "open"],
+                         ["aura", "bad"], ["aura", "none", "x"]):
+                self.assertEqual(client.main(["key", *args]), 2)
+        call.assert_not_called()
+
+
+def keys_actions_cli(word):
+    return "next_mode" if word == "next" else word.replace("-", "_")
+
+
+# ---- system information, diagnostics, BIOS list, system files, update channel ------------------
+
+import subprocess as subprocess_mod  # noqa: E402
+
+PCI_IDS_FIXTURE = ("# pci.ids\n"
+                   "1002  Advanced Micro Devices, Inc. [AMD/ATI]\n"
+                   "\t164e  Raphael\n"
+                   "10de  NVIDIA Corporation\n"
+                   "\t28e0  AD107M [GeForce RTX 4060 Max-Q / Mobile]\n"
+                   "\t\t1043 1234  a subsystem line\n"
+                   "C 03  Display controller\n"
+                   "\t00  VGA compatible controller\n")
+
+
+def sysinfo_tree():
+    """What /sys, /proc and /etc show on a G713PV, plus a mouse battery and a serial number."""
+    dmi = R + "/sys/class/dmi/id"
+    for name, value in (("board_name", "G713PV"), ("sys_vendor", "ASUSTeK COMPUTER INC."),
+                        ("bios_version", "G713PV.336"), ("bios_date", "10/01/2025"),
+                        ("product_serial", "SERIAL-XYZ-123"), ("product_uuid", "11111111-2222-3333-4444-555555555555")):
+        put(f"{dmi}/{name}", value)
+    put(R + "/proc/sys/kernel/osrelease", "6.18.67-1-cachyos-lts")
+    put(R + "/etc/os-release", 'NAME="CachyOS Linux"\nPRETTY_NAME="CachyOS"\nID=cachyos\n')
+    cpu = ""
+    for n, (phys, core) in enumerate(((0, 0), (0, 1), (0, 0), (0, 1))):
+        cpu += (f"processor\t: {n}\nvendor_id\t: AuthenticAMD\nmodel name\t: AMD Ryzen 9 7845HX with Radeon Graphics\n"
+                f"physical id\t: {phys}\ncore id\t\t: {core}\ncpu cores\t: 2\n\n")
+    put(R + "/proc/cpuinfo", cpu)
+    put(R + "/proc/meminfo", "MemTotal:       32000000 kB\nMemFree:  100 kB\nMemAvailable:   12000000 kB\n"
+        "SwapTotal:       8388608 kB\nSwapFree:        4194304 kB\n")
+    freq = R + "/sys/devices/system/cpu/cpu0/cpufreq"
+    put(freq + "/cpuinfo_min_freq", 400000)
+    put(freq + "/cpuinfo_max_freq", 5200000)
+    put(freq + "/scaling_governor", "powersave")
+    put(freq + "/energy_performance_preference", "balance_performance")
+    # card0 the dGPU, card1 the iGPU, card1-eDP-1 a connector
+    for card, dev, vendor, device, driver in (("card0", DGPU, "0x10de", "0x28e0", "nvidia"),
+                                              ("card1", IGPU, "0x1002", "0x164e", "amdgpu")):
+        put(R + dev + "/device", device)
+        put(R + dev + "/power/runtime_status", "suspended" if driver == "nvidia" else "active")
+        os.makedirs(R + f"/sys/bus/pci/drivers/{driver}", exist_ok=True)
+        if not os.path.islink(R + dev + "/driver"):
+            os.symlink(R + f"/sys/bus/pci/drivers/{driver}", R + dev + "/driver")
+        os.makedirs(R + "/sys/class/drm/" + card, exist_ok=True)
+        os.symlink(R + dev, R + f"/sys/class/drm/{card}/device")
+    os.makedirs(R + "/sys/class/drm/card1-eDP-1", exist_ok=True)
+    put(R + "/sys/module/nvidia/version", "620.85.02")
+    put(R + "/usr/share/hwdata/pci.ids", PCI_IDS_FIXTURE)
+    put(R + "/sys/block/nvme0n1/size", 2000409264)
+    put(R + "/sys/block/nvme0n1/device/model", "WD PC SN560")
+    put(R + "/sys/block/nvme0n1/queue/rotational", 0)
+    put(R + "/sys/block/loop0/size", 100)
+    # wlan0 is a real device, lxdbr0 and tailscale0 are virtual (no device link)
+    os.makedirs(R + "/sys/bus/pci/drivers/mt7921e", exist_ok=True)
+    put(R + "/sys/class/net/wlan0/operstate", "up")
+    os.makedirs(R + "/sys/class/net/wlan0/wireless", exist_ok=True)
+    put(R + "/sys/devices/pci0000:00/0000:04:00.0/vendor", "0x14c3")
+    os.symlink(R + "/sys/devices/pci0000:00/0000:04:00.0", R + "/sys/class/net/wlan0/device")
+    os.symlink(R + "/sys/bus/pci/drivers/mt7921e", R + "/sys/devices/pci0000:00/0000:04:00.0/driver")
+    put(R + "/sys/class/net/wlan0/address", "aa:bb:cc:dd:ee:ff")
+    for virtual in ("lo", "lxdbr0", "tailscale0"):
+        put(R + f"/sys/class/net/{virtual}/operstate", "unknown")
+    put(R + "/proc/asound/cards", " 0 [Generic        ]: HDA-Intel - HD-Audio Generic\n"
+        "                      HD-Audio Generic at 0xdc1c8000 irq 101\n")
+    bat = R + "/sys/class/power_supply/BAT0"
+    put(bat + "/voltage_now", 16750000)
+    put(bat + "/manufacturer", "AS3GWAF3KC")
+    put(bat + "/model_name", "GA50358")
+    put(bat + "/technology", "Li-ion")
+    mouse = R + "/sys/class/power_supply/hidpp_battery_1"
+    put(mouse + "/type", "Battery")
+    put(mouse + "/scope", "Device")
+    put(mouse + "/model_name", "MX Master 3")
+
+
+class TestSysinfo(Base):
+    def setUp(self):
+        super().setUp()
+        from boreas import sysinfo
+        self.si = sysinfo
+        sysinfo_tree()
+        patcher = patch.object(sysinfo, "_pci_names", None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        env = patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "KDE", "XDG_SESSION_TYPE": "wayland"})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def rows(self, sections, key):
+        return dict(next(s for s in sections if s["id"] == key)["rows"])
+
+    def test_sections_in_order_and_values(self):
+        with patch("subprocess.run", side_effect=AssertionError("no programs: lspci or nvidia-smi")) as run:
+            sections = self.si.collect()
+        run.assert_not_called()
+        self.assertEqual([s["id"] for s in sections],
+                         ["system", "cpu", "memory", "graphics", "storage", "network", "audio", "battery", "boreas"])
+        text = self.si.to_text(sections)
+        self.assertIn("Model: ROG Strix G713PV_G713PV", text)
+        self.assertIn("BIOS: G713PV.336 (10/01/2025)", text)
+        self.assertIn("Kernel: 6.18.67-1-cachyos-lts", text)
+        self.assertIn("Distribution: CachyOS", text)
+        self.assertIn("Desktop: KDE", text)
+        cpu = self.rows(sections, "cpu")
+        self.assertEqual((cpu["Cores"], cpu["Threads"]), ("2", "4"))
+        self.assertEqual(cpu["Frequency"], "0.40-5.20 GHz")
+        self.assertEqual(cpu["Governor"], "powersave (balance_performance)")
+        mem = self.rows(sections, "memory")
+        self.assertEqual((mem["Total"], mem["Available"]), ("30.5 GiB", "11.4 GiB"))
+        self.assertEqual(mem["Swap"], "4.0 GiB / 8.0 GiB")
+        graphics = next(s for s in sections if s["id"] == "graphics")["rows"]
+        self.assertIn(("Model", "NVIDIA Corporation AD107M [GeForce RTX 4060 Max-Q / Mobile]"), graphics)
+        self.assertIn(("Driver", "nvidia 620.85.02"), graphics)
+        self.assertIn(("Model", "Advanced Micro Devices, Inc. [AMD/ATI] Raphael"), graphics)
+        self.assertIn(("Power", "suspended"), graphics)
+        self.assertEqual(len([r for r in graphics if r[0] == "Model"]), 2)  # the connector is no card
+        self.assertEqual(self.rows(sections, "storage"), {"nvme0n1": "WD PC SN560 · 1.02 TB · NVMe SSD"})
+        self.assertEqual(self.rows(sections, "network"), {"wlan0": "Wi-Fi · mt7921e · up"})
+        self.assertEqual(self.rows(sections, "audio"), {"Generic": "HDA-Intel - HD-Audio Generic"})
+        bat = self.rows(sections, "battery")
+        self.assertEqual(bat["Voltage"], "16.75 V")
+        self.assertEqual((bat["Manufacturer"], bat["Model"], bat["Technology"]), ("AS3GWAF3KC", "GA50358", "Li-ion"))
+        self.assertEqual(bat["Health"], "83% (50.0 / 60.0 Wh)")
+
+    def test_no_serials_ids_or_addresses(self):
+        text = self.si.to_text(self.si.collect())
+        for secret in ("SERIAL-XYZ-123", "11111111-2222", "aa:bb:cc:dd:ee:ff", "lxdbr0", "tailscale0", "lo:"):
+            self.assertNotIn(secret, text)
+
+    def test_mouse_battery_is_not_the_laptop_battery(self):
+        shutil.rmtree(R + "/sys/class/power_supply/BAT0")
+        self.assertIsNone(self.si.battery_dir())
+        text = self.si.to_text(self.si.collect())
+        self.assertNotIn("MX Master", text)
+        self.assertNotIn("== Battery ==", text)
+
+    def test_missing_files_drop_rows(self):
+        shutil.rmtree(R + "/sys/class/dmi")
+        os.remove(R + "/proc/meminfo")
+        shutil.rmtree(R + "/sys/class/drm")
+        sections = self.si.collect()
+        self.assertNotIn("BIOS", self.rows(sections, "system"))
+        self.assertEqual(self.rows(sections, "memory"), {})
+        self.assertEqual(self.rows(sections, "graphics"), {})
+        self.assertIn("Kernel", self.rows(sections, "system"))
+
+    def test_a_failing_reader_drops_only_its_section(self):
+        with patch.dict(self.si.COLLECTORS, cpu=Mock(side_effect=OSError("boom"))):
+            sections = self.si.collect()
+        self.assertEqual(self.rows(sections, "cpu"), {})
+        self.assertIn("Kernel", self.rows(sections, "system"))
+        with patch.object(hw, "read", side_effect=OSError("all reads fail")):
+            sections = self.si.collect()
+        self.assertEqual(len(sections), 9)
+
+    def test_pci_ids(self):
+        table = self.si.parse_pci_ids(PCI_IDS_FIXTURE)
+        self.assertEqual(self.si.pci_name("0x10de", "0x28e0", table),
+                         "NVIDIA Corporation AD107M [GeForce RTX 4060 Max-Q / Mobile]")
+        self.assertEqual(self.si.pci_name("10DE", "28E0", table),
+                         "NVIDIA Corporation AD107M [GeForce RTX 4060 Max-Q / Mobile]")
+        self.assertEqual(self.si.pci_name("0x10de", "0x1234", table), "10de:1234")
+        self.assertEqual(self.si.pci_name("0x10de", "0x28e0", {}), "10de:28e0")
+        self.assertIsNone(self.si.pci_name("bad", "0x28e0", table))
+        self.assertNotIn(("03", None), table)  # the class section is not read as vendors
+        os.remove(R + "/usr/share/hwdata/pci.ids")
+        put(R + "/usr/share/misc/pci.ids", PCI_IDS_FIXTURE)   # the other place
+        self.si._pci_names = None
+        self.assertIn("AD107M", self.si.pci_name("0x10de", "0x28e0"))
+
+    def test_boreas_section_from_status(self):
+        d = daemon.Daemon(config.Config())
+        status = d.status()
+        rows = self.rows(self.si.collect(status), "boreas")
+        from boreas import __version__
+        self.assertEqual(rows["Boreas version"], __version__)
+        self.assertEqual(rows["Service version"], __version__)
+        self.assertEqual(rows["Installed as"], "install.sh")
+        self.assertNotIn("True", rows["Keyboard lighting"])
+        self.assertEqual(rows["Mode"], status["modes"][[m["id"] for m in status["modes"]].index(status["mode"])]["name"])
+        self.assertNotIn("Service version", self.rows(self.si.collect(None), "boreas"))
+
+    def test_status_version(self):
+        from boreas import __version__
+        self.assertEqual(daemon.Daemon(config.Config()).status()["version"], __version__)
+
+
+class TestScrub(unittest.TestCase):
+    def setUp(self):
+        from boreas import sysinfo
+        self.si = sysinfo
+
+    def test_user_home_and_host(self):
+        text = ("Ara 12 19:44:34 Nazarick systemd[1]: Started\n/home/ainz/.config/boreas user ainz, trainz stays, "
+                "NAZARICK.local\n")
+        out = self.si.scrub(text, home="/home/ainz", user="ainz", host="Nazarick")
+        self.assertNotIn("Nazarick", out)
+        self.assertNotIn("NAZARICK", out)
+        self.assertIn("<host> systemd[1]", out)
+        self.assertIn("~/.config/boreas", out)
+        self.assertIn("user <user>,", out)
+        self.assertIn("trainz stays", out)
+        self.assertIn("19:44:34", out)
+
+    def test_ids(self):
+        text = ("root=UUID=6868a9f0-1111-4222-8333-944455556666 mac 0a:1b:2c:3d:4e:5f ip 192.168.1.20 "
+                "lo 127.0.0.1 v6 fe80::1c2b:3a4d:5e6f:7a8b ::1 pci 0000:01:00.0 time 19:44:34 "
+                "serial: ABC123 machine 0123456789abcdef0123456789abcdef")
+        out = self.si.scrub_ids(text, host="", machine_id="0123456789abcdef0123456789abcdef")
+        for gone in ("6868a9f0", "0a:1b:2c", "192.168.1.20", "fe80::", "ABC123", "0123456789abcdef"):
+            self.assertNotIn(gone, out)
+        for kept in ("127.0.0.1", "::1", "0000:01:00.0", "19:44:34", "<uuid>", "<mac>", "<ip>", "<serial>",
+                     "<machine-id>"):
+            self.assertIn(kept, out)
+
+    def test_mac_based_interface_names(self):
+        text = ("enx00e04c680123: Ethernet · r8152 · up\nwlx7cdd90a1b2c3: Wi-Fi\n"
+                "[3.1] r8152 4-1:1.0 enx00e04c680123: renamed from eth0\nusb0enx00e04c680123x\n"
+                "enp3s0: Ethernet\nwlan0: Wi-Fi\nwlp4s0f0: Wi-Fi\n")
+        out = self.si.scrub_ids(text, host="", machine_id="")
+        for gone in ("00e04c680123", "7cdd90a1b2c3"):
+            self.assertNotIn(gone, out)
+        for kept in ("enx<mac>: Ethernet", "wlx<mac>: Wi-Fi", "enx<mac>: renamed from eth0", "enp3s0", "wlan0",
+                     "wlp4s0f0"):
+            self.assertIn(kept, out)
+
+    def test_common_words_are_not_names(self):
+        out = self.si.scrub("boreas root linux", home="/root", user="root", host="boreas")
+        self.assertEqual(out, "boreas root linux")
+
+
+class TestScrubPublicNames(Base):
+    """A host named after the distribution or the model is no secret: the dump keeps those names."""
+
+    def setUp(self):
+        super().setUp()
+        from boreas import sysinfo
+        self.si = sysinfo
+        sysinfo_tree()
+
+    def test_distribution_and_model_names_survive(self):
+        put(R + "/etc/os-release", 'NAME="Fedora Linux"\nPRETTY_NAME="Fedora Linux 41"\nID=fedora\n')
+        put(R + "/sys/class/dmi/id/product_name", "ROG Zephyrus G14 GA402XV")
+        text = "Distribution: Fedora Linux 41\nModel: ROG Zephyrus G14 GA402XV\n"
+        self.assertEqual(self.si.scrub_ids(text, host="fedora", machine_id=""), text)
+        self.assertEqual(self.si.scrub_ids(text, host="zephyrus", machine_id=""), text)
+        out = self.si.scrub_ids("Started on Nazarick\n", host="Nazarick", machine_id="")
+        self.assertEqual(out, "Started on <host>\n")
+
+    def test_code_and_versions_are_not_addresses(self):
+        text = "std::vector<int> crashed, fwupd 1.0.30.0, net 192.168.1.0, ip 192.168.1.20 fe80::1c2b:3a4d:5e6f:7a8b"
+        out = self.si.scrub_ids(text, host="", machine_id="")
+        for kept in ("std::vector<int>", "1.0.30.0", "192.168.1.0"):
+            self.assertIn(kept, out)
+        for gone in ("192.168.1.20", "fe80::"):
+            self.assertNotIn(gone, out)
+
+
+class TestDiagnostics(Base):
+    def setUp(self):
+        super().setUp()
+        from boreas import diagnostics
+        self.dg = diagnostics
+        sysinfo_tree()
+        put(R + "/proc/cmdline", "BOOT_IMAGE=/vmlinuz root=UUID=6868a9f0-1111-4222-8333-944455556666 rw "
+            "resume=PARTUUID=abcd quiet")
+        put(R + "/proc/modules", "asus_nb_wmi 1 0 - Live 0x0\nasus_armoury 1 0 - Live 0x0\n"
+            "boreas_smu 1 0 - Live 0x0\next4 1 0 - Live 0x0\n")
+        self.journal = ("2026-12-12T19:44:34+0300 Nazarick boreasd[17334]: one-time full charge started\n"
+                        "mac 0a:1b:2c:3d:4e:5f ip 10.0.0.7 id 6868a9f0-1111-4222-8333-944455556666\n")
+
+    def fake_run(self, journal=None, fail=None):
+        calls = []
+
+        def run(args, **kw):
+            calls.append(list(args))
+            if fail and args[0] == fail:
+                raise subprocess_mod.TimeoutExpired(args, kw.get("timeout", 1))
+            if args[0] == "journalctl":
+                out = self.journal if journal is None else journal
+            elif args[0] == "dmesg":
+                out = "[Sat Dec 12] asus_wmi: Nazarick fan\n[Sat Dec 12] usb 1-1: Serial Number: XYZ999\nunrelated\n"
+            elif args[0] == "systemctl":
+                out = "\n".join("enabled" if args[1] == "is-enabled" else "active" for _ in args[2:]) + "\n"
+            else:
+                raise AssertionError(f"unexpected program {args}")
+            return subprocess_mod.CompletedProcess(args, 0, out, "")
+        return patch.object(self.dg.subprocess, "run", side_effect=run), calls
+
+    def build(self, **kw):
+        d = daemon.Daemon(config.Config())
+        d.cfg["game_profiles"] = [{"match": "Cyberpunk2077.exe", "profile": None, "mode": None}]
+        d.cfg.save()
+        patcher, calls = self.fake_run(**kw)
+        with patcher, patch.object(self.dg.sysinfo.socket, "gethostname", return_value="Nazarick"):
+            text = self.dg.build(d.status())
+        return text, calls
+
+    def test_headers_in_order_and_scrubbed(self):
+        text, calls = self.build()
+        heads = [line for line in text.splitlines() if line.startswith("== ")]
+        self.assertEqual(heads, ["== Boreas ==", "== Machine ==", "== Service status ==", "== Config ==",
+                                 "== asus-armoury attributes ==", "== Platform ==", "== hwmon ==",
+                                 "== Kernel modules ==", "== Kernel command line ==", "== Services ==",
+                                 "== GPU power ==", "== Service log ==", "== Kernel log =="])
+        for gone in ("Nazarick", "6868a9f0", "0a:1b:2c", "10.0.0.7", "Cyberpunk2077", "XYZ999", "SERIAL-XYZ",
+                     "abcd quiet"):
+            self.assertNotIn(gone, text)
+        self.assertIn("root=<hidden>", text)
+        self.assertIn("one-time full charge started", text)
+        self.assertIn("boreas_smu", text)
+        self.assertNotIn("ext4", text)
+        self.assertNotIn("unrelated", text)
+        self.assertIn("ppt_pl1_spl: 55 (min 30, max 130)", text)
+        self.assertTrue(all(c[0] in ("journalctl", "dmesg", "systemctl") for c in calls))
+        self.assertFalse(any("nvidia-smi" in c or "lspci" in c for c in calls))
+
+    def test_game_names_leave_the_service_log(self):
+        journal = ("2026-12-12T19:44:34+0300 Nazarick boreasd[1]: game: Cyberpunk2077.exe (keyboard profile 2, mode 1)\n"
+                   "2026-12-12T19:50:00+0300 Nazarick boreasd[1]: game: ended, restored persistent settings\n"
+                   "2026-12-12T19:51:00+0300 Nazarick boreasd[1]: game: hl2_linux (keyboard profile 1, mode 0)\n"
+                   "2026-12-12T19:52:00+0300 Nazarick boreasd[1]: note about cyberpunk2077.exe\n")
+        text, _calls = self.build(journal=journal)
+        log = text.split("== Service log ==", 1)[1]
+        for gone in ("Cyberpunk2077", "cyberpunk2077", "hl2_linux"):
+            self.assertNotIn(gone, text)
+        self.assertIn("game: <game> (keyboard profile 2, mode 1)", log)
+        self.assertIn("game: <game> (keyboard profile 1, mode 0)", log)
+        self.assertIn("game: ended, restored persistent settings", log)
+        self.assertIn("note about <game>", log)
+        self.assertEqual(self.dg.redact_journal("x game: Some Game\n", names=[]), "x game: <game>\n")
+
+    def test_the_service_does_not_keep_the_pci_table(self):
+        self.build()
+        self.assertIsNone(self.dg.sysinfo._pci_names)
+
+    def test_status_dump_hides_names(self):
+        status = {"game_profiles": [{"match": "hl2.exe"}], "game_active": {"match": "hl2.exe"},
+                  "kbd_profiles": [{"id": "1", "name": "Half Life"}],
+                  "gpu": {"mode": "standard", "engine": {"users": ["steam(7248)"], "policy": "x",
+                                                         "deep": {"processes": ["ChatGPT(1)"]}}}}
+        out = json.dumps(self.dg.redact_status(status))
+        for gone in ("hl2", "Half Life", "steam", "ChatGPT"):
+            self.assertNotIn(gone, out)
+        self.assertEqual(status["game_profiles"], [{"match": "hl2.exe"}])  # the original is untouched
+
+    def test_cap_and_failed_block(self):
+        text, _calls = self.build(journal="x" * 1_000_000)
+        self.assertLessEqual(len(text), self.dg.MAX_TEXT)
+        self.assertTrue(text.endswith(self.dg.TRUNCATED))
+        text, _calls = self.build(fail="journalctl")
+        self.assertIn("== Service log ==\n(failed: timed out after 8 s)", text)
+        self.assertIn("== Kernel log ==", text)
+        self.assertIn("== Services ==\nboreasd.service: enabled, active", text)
+
+    def test_issue_text_fits_an_issue(self):
+        long = "y" * 200_000
+        self.assertLessEqual(len(self.dg.for_issue(long)), self.dg.ISSUE_LIMIT)
+        self.assertIn("Save", self.dg.for_issue(long))
+        self.assertEqual(self.dg.for_issue("short"), "short")
+
+    def test_local_fallback(self):
+        text = self.dg.build_local()
+        self.assertTrue(text.startswith(self.dg.SERVICE_DOWN))
+        self.assertIn("== Machine ==", text)
+        self.assertNotIn("== Service log ==", text)
+
+    def test_handle_runs_outside_the_lock(self):
+        d = daemon.Daemon(config.Config())
+        held = []
+
+        def build(status, journal=True):
+            result = []
+            def probe():
+                got = d.lock.acquire(blocking=False)  # RLock.locked() is 3.14 only
+                result.append(got)
+                if got:
+                    d.lock.release()
+            t = threading.Thread(target=probe)
+            t.start()
+            t.join()
+            held.append((not result[0], journal))
+            return "TEXT"
+        with patch.object(self.dg, "build", build):
+            self.assertEqual(d.handle({"cmd": "diagnostics"}), {"text": "TEXT"})
+            d.handle({"cmd": "diagnostics", "journal": False, "path": "/etc/shadow"})
+            d.handle({"cmd": "diagnostics", "journal": "no"})
+        self.assertEqual(held, [(False, True), (False, False), (False, True)])
+
+
+class TestInfoClient(Base):
+    def run_client(self, argv, call=None):
+        import io
+        out, err = io.StringIO(), io.StringIO()
+        target = patch.object(client, "call", call) if call else contextlib.nullcontext()
+        with target, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = client.main(argv)
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_sysinfo_without_the_service(self):
+        sysinfo_tree()
+        rc, out, _err = self.run_client(["sysinfo"])
+        self.assertEqual(rc, 0)
+        self.assertIn("== System ==", out)
+        self.assertIn("Model: ROG Strix G713PV_G713PV", out)
+        self.assertNotIn("Service version", out)
+
+    def test_diagnostics(self):
+        seen = []
+
+        def call(cmd, timeout=30, **kw):
+            seen.append((cmd, timeout, kw))
+            return {"text": "== Boreas ==\nhome " + os.path.expanduser("~") + "/x\n"}
+        rc, out, _err = self.run_client(["diagnostics", "--no-journal"], call)
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen, [("diagnostics", 40, {"journal": False})])
+        self.assertIn("home ~/x", out)
+        rc, out, err = self.run_client(["diagnostics"])  # no socket here
+        self.assertEqual(rc, 1)
+        self.assertIn("service not running", out)
+        self.assertIn("error:", err)
+        self.assertEqual(self.run_client(["diagnostics", "--path"])[0], 2)
+
+    def test_diagnostics_from_an_older_service(self):
+        def call(cmd, timeout=30, **kw):
+            raise client.DaemonError("Unknown command: diagnostics")
+        rc, out, err = self.run_client(["diagnostics"], call)
+        self.assertEqual(rc, 1)
+        self.assertIn("(the running service is older", out)
+        self.assertNotIn("service not running", out)
+        self.assertIn("Unknown command", err)
+
+    def test_bios(self):
+        sysinfo_tree()
+        from boreas import firmware
+        entries = firmware.parse(BIOS_ANSWER)
+        with patch.object(firmware, "fetch_bios", return_value=entries) as fetch:
+            rc, out, _err = self.run_client(["bios"])
+            self.assertEqual(rc, 0)
+            fetch.assert_called_once_with("G713PV")
+            self.assertIn("G713PV, installed build 336", out)
+            self.assertIn("336", out)
+            self.assertNotIn("BIOS_Update.exe", out)   # the Windows installer is not offered here
+            self.assertIn("*      336", out)                # the newest of the group is marked
+            self.assertIn("       334", out)
+            self.assertIn("* newest of its group", out)
+            rc, out, _err = self.run_client(["bios", "--json"])
+            self.assertEqual(json.loads(out)["installed"], 336)
+        with patch.object(firmware, "fetch_bios", side_effect=OSError("offline")):
+            rc, _out, err = self.run_client(["bios"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Could not reach ASUS", err)
+
+
+def _bios_file(version, date, url, sha="a" * 64, title="BIOS for ASUS EZ Flash Utility"):
+    return {"Title": title, "Version": version, "ReleaseDate": date, "FileSize": "12.03 MB",
+            "DownloadUrl": {"Global": url, "China": None}, "sha256": sha,
+            "Description": "<p>Improve <b>stability</b> &amp; fix</p><script>x</script>"}
+
+
+BIOS_ANSWER = {"Result": {"Count": 3, "Obj": [
+    {"Name": "BIOS Update(Windows)", "Files": [
+        _bios_file("336", "2025/10/07", "https://dlcdnets.asus.com/pub/ASUS/x/ASUS_G713PV_336_BIOS_Update.exe",
+                   title="BIOS Update for Windows")]},
+    {"Name": "BIOS", "Files": [
+        _bios_file("331", "2025/03/01", "https://dlcdnets.asus.com/pub/ASUS/x/G713PVAS331.zip"),
+        _bios_file("336", "2025/10/07", "https://dlcdnets.asus.com/pub/ASUS/x/G713PVAS336.zip", sha="A" * 64),
+        _bios_file("334", "2025/06/01", "https://dlcdnets.asus.com/pub/ASUS/x/G713PVAS334.zip", sha="nothex"),
+        _bios_file("330", "2025/01/01", "http://evil.example/x.exe"),
+        _bios_file("329", "2025/01/01", "https://asus.com.evil.net/x.zip")]},
+    {"Name": "Firmware", "Files": [
+        _bios_file("V3.8.3.007", "2024/01/01", "https://dlcdnets.asus.com/pub/ASUS/x/kbd.exe",
+                   title="ROG Keyboard Firmware Update tool")]},
+    {"Name": "Driver", "Files": [_bios_file("1", "2024/01/01", "https://dlcdnets.asus.com/d.exe")]}]}}
+
+
+class TestFirmware(Base):
+    def setUp(self):
+        super().setUp()
+        from boreas import firmware
+        self.fw = firmware
+        sysinfo_tree()
+
+    def test_identity(self):
+        self.assertEqual(self.fw.identity(), ("G713PV", 336))
+        put(R + "/sys/class/dmi/id/bios_version", "GA402XV.313")
+        self.assertEqual(self.fw.identity(), ("GA402XV", 313))
+        put(R + "/sys/class/dmi/id/bios_version", "weird")
+        self.assertEqual(self.fw.identity(), ("G713PV", None))
+        put(R + "/sys/class/dmi/id/board_name", "G713 PV/x")
+        self.assertEqual(self.fw.identity(), (None, None))
+        for bad in ("G713 PV", "../x", "a/b", "", "x" * 20):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.fw.bios_url(bad, True)
+
+    def test_parse_sort_and_safety(self):
+        entries = self.fw.parse(BIOS_ANSWER)
+        groups = [e["group"] for e in entries]
+        self.assertNotIn("Driver", groups)
+        self.assertEqual([e["version"] for e in entries if e["group"] == "BIOS"], ["336", "334", "331"])
+        self.assertEqual(groups[0], "BIOS")
+        self.assertTrue(entries[0]["latest"])
+        self.assertEqual(sum(e["latest"] for e in entries), 3)
+        urls = [e["url"] for e in entries]
+        self.assertFalse(any("evil" in u for u in urls))
+        bios = {e["version"]: e for e in entries if e["group"] == "BIOS"}
+        self.assertEqual(bios["336"]["sha256"], "a" * 64)
+        self.assertEqual(bios["334"]["sha256"], "")
+        self.assertEqual(bios["336"]["notes"], "Improve stability & fix\nx")
+        windows = next(e for e in entries if e["windows"])
+        self.assertEqual(windows["build"], 336)
+        firmware_tool = next(e for e in entries if e["firmware"])
+        self.assertIsNone(firmware_tool["build"])
+        self.assertEqual(self.fw.state(firmware_tool, 336), self.fw.UNKNOWN)
+        for installed, want in ((336, self.fw.UP_TO_DATE), (331, self.fw.UPDATE), (400, self.fw.OLDER),
+                                (None, self.fw.UNKNOWN)):
+            self.assertEqual(self.fw.state(bios["336"], installed), want)
+        for url, ok in (("https://dlcdnets.asus.com/x.zip", True), ("https://asus.com/x", True),
+                        ("http://dlcdnets.asus.com/x", False), ("https://asus.com.evil.net/x", False),
+                        ("https://evilasus.com/x", False), ("javascript:alert(1)", False), (None, False)):
+            self.assertEqual(self.fw.safe_url(url) is not None, ok, url)
+        self.assertEqual(self.fw.parse({"Result": None}), [])
+        self.assertEqual(self.fw.parse([]), [])
+
+    def _serve(self, *answers):
+        import io
+        self.requested = []
+        answers = list(answers)
+
+        class Answer(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            self.requested.append(req.full_url)
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return Answer(a if isinstance(a, bytes) else json.dumps(a).encode())
+        return patch.object(self.fw.urllib.request, "urlopen", urlopen)
+
+    def test_fetch_retries_once_on_an_empty_answer(self):
+        empty = {"Result": {"Count": 0, "Obj": []}}
+        with self._serve(empty, BIOS_ANSWER):
+            self.assertTrue(self.fw.fetch_bios("G713PV", True))
+        self.assertEqual(len(self.requested), 2)
+        self.assertIn("&tag=", self.requested[1])
+        self.assertNotIn("&tag=", self.requested[0])
+        with self._serve(empty, empty):
+            self.assertEqual(self.fw.fetch_bios("G713PV", True), [])
+        self.assertEqual(len(self.requested), 2)
+
+    def test_errors_and_rog_parameter(self):
+        import urllib.error
+        with self._serve(urllib.error.URLError("offline")), self.assertRaises(OSError):
+            self.fw.fetch_bios("G713PV", True)
+        with self._serve(b"<html>"), self.assertRaises(ValueError):
+            self.fw.fetch_bios("G713PV", True)
+        with self._serve(BIOS_ANSWER):
+            self.fw.fetch_bios("G713PV")
+        self.assertEqual(self.requested[0], "https://rog.asus.com/support/webapi/product/GetPDBIOS?website=global"
+                                            "&model=G713PV&cpu=G713PV&systemCode=rog")
+        self.assertTrue(self.fw.is_rog("ROG Strix G713PV_G713PV"))
+        self.assertFalse(self.fw.is_rog("ASUS TUF Gaming A15 FA506QM"))
+        self.assertNotIn("systemCode", self.fw.bios_url("FA506QM", False))
+        self.assertEqual(self.fw.support_page(False), "https://www.asus.com/support/")
+
+
+class TestSysfiles(unittest.TestCase):
+    def setUp(self):
+        from boreas import __version__, setup, sysfiles, update
+        self.sf, self.update, self.setup = sysfiles, update, setup
+        self.version = __version__
+        self.root = tempfile.mkdtemp(prefix="boreas-sysfiles-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        r = self.root
+        put(r + "/usr/lib/boreas/boreas/__init__.py", f'__version__ = "{__version__}"\n')
+        put(r + "/usr/lib/boreas/boreas-update", "#!/usr/bin/python3\n")
+        for c in sysfiles.COMMANDS:
+            put(f"{r}/usr/bin/{c}", "#!/bin/sh\n")
+            os.chmod(f"{r}/usr/bin/{c}", 0o755)
+        for path in ("/usr/lib/systemd/system/boreasd.service", "/usr/lib/systemd/system-sleep/boreas",
+                     "/usr/share/applications/boreas.desktop", "/usr/share/icons/hicolor/scalable/apps/boreas.svg",
+                     "/etc/boreas/config.json"):
+            put(r + path, "x")
+        self.active = {"boreasd.service": ("enabled", "active")}
+        for obj, name, value in ((update, "_root_tree", lambda path: True), (update, "_root_only", lambda path: True),
+                                 (update, "packaged", lambda: None), (setup, "needed", lambda: False),
+                                 (setup, "MASKED", "/etc/boreas/masked-units")):
+            p = patch.object(obj, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch.object(sysfiles.subprocess, "run", side_effect=self.systemctl)
+        self.run = p.start()
+        self.addCleanup(p.stop)
+
+    def systemctl(self, args, **kw):
+        assert args[0] == "systemctl"
+        enabled, active = self.active.get(args[2], ("disabled", "inactive"))
+        return subprocess_mod.CompletedProcess(args, 0, (enabled if args[1] == "is-enabled" else active) + "\n", "")
+
+    def check(self, status="default"):
+        if status == "default":
+            status = {"version": self.version}
+        return {r["id"]: r for r in self.sf.check(status, root=self.root)}
+
+    def test_all_ok(self):
+        rows = self.check()
+        self.assertEqual({k: r["state"] for k, r in rows.items() if r["state"] != "info"},
+                         {k: "ok" for k, r in rows.items() if r["state"] != "info"})
+        self.assertEqual(self.sf.problems(list(rows.values())), [])
+        self.assertEqual(rows["kind"]["label"], "Installed with install.sh")
+
+    def test_problems(self):
+        os.remove(self.root + "/usr/bin/boreasd")
+        put(self.root + "/usr/lib/boreas/boreas/__init__.py", '__version__ = "0.0.1"\n')
+        self.active["boreasd.service"] = ("disabled", "inactive")
+        self.active["asusd.service"] = ("enabled", "active")
+        os.makedirs(self.root + "/etc/boreas/preserved-gpu-engines")
+        put(self.root + "/etc/boreas/masked-units", "asusd.service static\nsupergfxd.service enabled\n")
+        rows = self.check()
+        self.assertEqual(rows["commands"]["state"], "missing")
+        self.assertIn("boreasd", rows["commands"]["detail"])
+        self.assertEqual(rows["program"]["state"], "differs")
+        self.assertEqual(rows["service"]["state"], "warning")
+        self.assertEqual(rows["service"]["detail"], "disabled, inactive")
+        self.assertEqual(rows["running"]["detail"], "Restart the service to use the new version")
+        self.assertEqual(rows["handover"]["state"], "warning")
+        self.assertIn("asusd.service", rows["handover"]["detail"])
+        self.assertEqual(rows["masked"]["state"], "info")
+        self.assertIn("supergfxd.service enabled", rows["masked"]["detail"])
+        self.assertEqual(rows["leftover"]["detail"], "Not used any more, can be removed")
+
+    def test_writable_files_and_unreachable_service(self):
+        with patch.object(self.update, "_root_tree", lambda path: False):
+            rows = self.check(None)
+        self.assertEqual(rows["program"]["detail"], "Files can be changed by a normal user")
+        self.assertEqual(rows["running"]["detail"], "The service is not reachable")
+
+    def test_handover_needed_and_package(self):
+        with patch.object(self.setup, "needed", lambda: True), patch.object(self.update, "packaged", lambda: "pacman"):
+            rows = self.check()
+        self.assertEqual((rows["handover"]["state"], rows["handover"]["detail"]), ("warning", "Enable Boreas"))
+        self.assertEqual((rows["kind"]["label"], rows["kind"]["path"]), ("Installed by a package: {owner}", "pacman"))
+
+    def test_prefix_install_moves_every_path(self):
+        r = self.root
+        for path in ("/opt/boreas/lib/boreas/boreas/__init__.py",):
+            put(r + path, f'__version__ = "{self.version}"\n')
+        put(r + "/opt/boreas/lib/boreas/boreas-update", "x")
+        for c in self.sf.COMMANDS:
+            put(f"{r}/opt/boreas/bin/{c}", "x")
+            os.chmod(f"{r}/opt/boreas/bin/{c}", 0o755)
+        for path in ("/etc/systemd/system/boreasd.service", "/etc/systemd/system/boreas-resume.service",
+                     "/opt/boreas/share/applications/boreas.desktop"):
+            put(r + path, "x")
+        with patch.object(self.update, "HELPER", "/opt/boreas/lib/boreas/boreas-update"), \
+                patch.object(self.setup, "SETUP", "/opt/boreas/bin/boreas-setup"):
+            rows = self.check()
+            self.assertEqual(self.sf.paths()["unit"], "/etc/systemd/system/boreasd.service")
+        self.assertEqual(rows["program"]["path"], "/opt/boreas/lib/boreas/boreas")
+        self.assertEqual(rows["commands"]["state"], "ok")
+        self.assertEqual(rows["service"]["path"], "/etc/systemd/system/boreasd.service")
+        self.assertEqual(rows["sleep"]["state"], "ok")
+        self.assertEqual(rows["desktop"]["state"], "missing")  # the icon is not under /opt/boreas/share
+        self.assertIn("/opt/boreas/share/icons", rows["desktop"]["path"])
+
+    def test_smu_module(self):
+        self.assertNotIn("smu", self.check())
+        put(self.root + "/etc/boreas/smu", "on")
+        self.assertEqual(self.check()["smu"]["state"], "warning")
+        os.makedirs(self.root + "/sys/module/boreas_smu")
+        put(self.root + "/etc/modules-load.d/boreas-smu.conf", "boreas_smu")
+        self.assertEqual(self.check()["smu"]["state"], "ok")
+
+
+class TestChannels(unittest.TestCase):
+    def setUp(self):
+        from boreas import update
+        self.u = update
+
+    def test_beta_ordering(self):
+        newer = self.u.is_newer
+        self.assertTrue(newer("0.1.18-beta.2", "0.1.18-beta.1"))
+        self.assertTrue(newer("0.1.18", "0.1.18-beta.9"))
+        self.assertFalse(newer("0.1.18-beta.1", "0.1.18"))
+        self.assertTrue(newer("0.1.18-beta.1", "0.1.17"))
+        self.assertFalse(newer("0.1.17", "0.1.18-beta.1"))
+        self.assertFalse(newer("0.1.18-beta.2", "0.1.18-beta.2"))
+        self.assertTrue(newer("0.2.0", "0.1.0"))
+        self.assertFalse(newer("0.1", "0.1.0"))
+        self.assertEqual(self.u.version_key("v0.10.0"), self.u.version_key("0.10"))
+
+    def test_tarball_url(self):
+        self.assertTrue(self.u.tarball_url("0.1.18-beta.2").endswith("/refs/tags/v0.1.18-beta.2"))
+        for bad in ("0.1.18-rc1", "0.1.18-beta", "../x", "", "0.1.18-beta.2/../x", "0.1.18-beta.x"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.u.tarball_url(bad)
+
+    def test_parse_releases(self):
+        releases = [{"tag_name": "v0.1.18-beta.2", "prerelease": True, "draft": False},
+                    {"tag_name": "v0.1.17", "prerelease": False, "draft": False},
+                    {"tag_name": "v0.1.19", "prerelease": False, "draft": True},
+                    {"tag_name": "nightly", "prerelease": True, "draft": False},
+                    {"tag_name": "v0.1.20-beta.1", "prerelease": False, "draft": False},
+                    {"tag_name": "v0.1.21", "prerelease": True, "draft": False},
+                    "junk"]
+        text = json.dumps(releases)
+        self.assertEqual(self.u.parse_releases(text, beta=False), "0.1.17")
+        self.assertEqual(self.u.parse_releases(text, beta=True), "0.1.18-beta.2")
+        self.assertIsNone(self.u.parse_releases("{bad"))
+        self.assertIsNone(self.u.parse_releases(json.dumps({"message": "rate limit"})))
+        self.assertIsNone(self.u.parse_release(json.dumps(releases[0])))  # /releases/latest: never a beta
+        final = releases + [{"tag_name": "v0.1.18", "prerelease": False, "draft": False}]
+        self.assertEqual(self.u.parse_releases(json.dumps(final), beta=True), "0.1.18")
+
+    def test_fetch_latest_channels(self):
+        import io
+        seen = []
+
+        class Answer(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            seen.append(req.full_url)
+            return Answer(json.dumps([{"tag_name": "v9.0.0-beta.1", "prerelease": True}]).encode())
+        with patch.object(self.u.urllib.request, "urlopen", urlopen):
+            self.assertEqual(self.u.fetch_latest(beta=True), "9.0.0-beta.1")
+        self.assertEqual(seen, ["https://api.github.com/repos/Yusuf-Yonturk/boreas/releases?per_page=10"])
+        self.assertEqual(self.u.release_page("0.1.18-beta.2"),
+                         "https://github.com/Yusuf-Yonturk/boreas/releases/tag/v0.1.18-beta.2")
+        self.assertEqual(self.u.release_page("0.1.18"), self.u.CHANGELOG_URL)
+
+    def test_helper_accepts_a_newer_beta_only(self):
+        import importlib.machinery
+        import importlib.util
+        path = os.path.join(os.path.dirname(__file__), "..", "data", "boreas-update")
+        loader = importlib.machinery.SourceFileLoader("boreas_update_helper", path)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        helper = importlib.util.module_from_spec(spec)
+        loader.exec_module(helper)
+        installed = []
+        with patch.object(self.u, "install_release", lambda v: installed.append(v)), \
+                patch.object(helper.os, "geteuid", lambda: 0), \
+                patch.object(sys, "stderr", new_callable=__import__("io").StringIO):
+            # the installed version is pinned so the test does not depend on __version__
+            with patch.object(self.u, "is_newer", lambda v, local="0.1.17": self.u.version_key(v) >
+                              self.u.version_key(local)):
+                self.assertEqual(helper.main(["boreas-update", "0.1.18-beta.1"]), 0)
+            with patch.object(self.u, "is_newer", lambda v, local="0.1.19": self.u.version_key(v) >
+                              self.u.version_key(local)):
+                self.assertEqual(helper.main(["boreas-update", "0.1.18-beta.1"]), 1)
+            self.assertEqual(helper.main(["boreas-update", "0.1.18-rc1"]), 1)
+        self.assertEqual(installed, ["0.1.18-beta.1"])

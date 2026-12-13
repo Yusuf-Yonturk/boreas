@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import random
+
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QColorDialog, QHBoxLayout, QLabel, QPushButton,
@@ -87,7 +89,8 @@ class KeyColorsEditor(QWidget):
         self.off_button = QPushButton(_("Turn off"))
         self.all_button = QPushButton(_("All keys"))
         self.clear_button = QPushButton(_("Clear selection"))
-        for button in (self.color_button, self.off_button, self.all_button, self.clear_button):
+        self.random_button = QPushButton(_("Random colors"))
+        for button in (self.color_button, self.random_button, self.off_button, self.all_button, self.clear_button):
             tools.addWidget(button)
         body.addLayout(tools)
         actions = QHBoxLayout()
@@ -100,9 +103,11 @@ class KeyColorsEditor(QWidget):
         self.error_label.setWordWrap(True)
         self.error_label.hide()
         body.addWidget(self.error_label)
-        for button in (self.color_button, self.off_button, self.all_button, self.clear_button, self.apply_button):
+        for button in (self.color_button, self.off_button, self.all_button, self.clear_button, self.apply_button,
+                       self.random_button):
             button.setObjectName("btn")
         self.color_button.clicked.connect(self.pick_color)
+        self.random_button.clicked.connect(self.random_colors)
         self.off_button.clicked.connect(lambda: self.set_color([0, 0, 0]))
         self.all_button.clicked.connect(lambda: self.select_all(True))
         self.clear_button.clicked.connect(lambda: self.select_all(False))
@@ -123,6 +128,18 @@ class KeyColorsEditor(QWidget):
         self._revision += 1
         for key in selected:
             self.colors[key] = list(color)
+        self.keyboard.paint_colors()
+
+    def random_colors(self):
+        """Every selected key its own random full color; nothing reaches the keyboard until Apply."""
+        selected = [key for key, button in self.buttons.items() if button.isChecked()]
+        if not selected:
+            return
+        self.dirty = True
+        self._revision += 1
+        for key in selected:
+            color = QColor.fromHsv(random.randrange(360), 255, 255)
+            self.colors[key] = [color.red(), color.green(), color.blue()]
         self.keyboard.paint_colors()
 
     def pick_color(self):

@@ -19,6 +19,8 @@ There is no BIOS modification, raw PCI 0xB8/0xBC write or raw-access fallback.
   applies to the software target only.
 - Do not run another power tuning service at the same time.
 
+The window can show Fahrenheit; settings and boreasctl stay in Celsius.
+
 ```bash
 boreasctl cputemp 85        # target for the active mode
 boreasctl cputemp default   # turn it off

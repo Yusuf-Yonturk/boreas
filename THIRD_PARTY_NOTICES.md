@@ -147,6 +147,17 @@ temperature commands and MP1 mailbox addresses in `smu/boreas_smu.c` were
 checked against RyzenAdj's `set_tctl_temp` (`lib/api.c`), `lib/nb_smu_ops.c` and
 the CPU family detection in `lib/cpuid.c`.
 
+The CPU tuning command ids in `smu/boreas_smu.c` (Dragon Range: STAPM `0x4f`,
+fast PPT `0x3e`, slow PPT `0x5f`, STAPM time `0x4e`, slow PPT time `0x60`, TDC
+`0x3c` from `set_stapm_limit`, `set_fast_limit`, `set_slow_limit`,
+`set_stapm_time`, `set_slow_time`, `set_vrm_current`; Curve Optimizer all-core
+`0x07` from `set_coall`) and the PSMU mailbox addresses (`PSMU_C2PMSG_*_2` in
+`lib/nb_smu_ops.c`) are facts taken from RyzenAdj (commit of 2026-11-17). The
+Curve Optimizer read command (`0xD5`, GetDldoPsmMargin) and the 16-bit margin
+encoding come from ZenStates-Core, as cited in `src/Platform/Linux/RyzenSmu.cs` of
+g-helper-linux (utajum/g-helper-linux). No code
+is copied.
+
 ## PawnIO.Modules (CPU family detection reference)
 
 Source: https://github.com/namazso/PawnIO.Modules

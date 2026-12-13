@@ -87,9 +87,122 @@ def _normal_user(pid_dir) -> bool:
     return 1000 <= real_uid <= 59999
 
 
+# Reserved match forms (see config.GAME_ANY and friends): kept here too, the scan needs no config import.
+ANY = "@any"
+STEAM = "@steam:"
+PATH = "@path:"
+# Launchers, helpers and Wine services that carry a launcher's environment but are not the game.
+# comm is cut to 15 characters by the kernel, so the long names appear cut here as well.
+NOT_GAMES = frozenset((
+    "steam", "heroic", "steamwebhelper", "fossilize_repla", "legendary", "gogdl", "nile", "comet", "lutris",
+    "wineserver", "wineconsole", "winemenubuilder", "services.exe", "winedevice.exe", "plugplay.exe",
+    "explorer.exe", "rpcss.exe", "svchost.exe", "tabtip.exe", "conhost.exe", "rundll32.exe", "mscorsvw.exe",
+    "iexplore.exe", "winedbg.exe", "start.exe", "wineboot.exe", "steam.exe"))
+ENV_KEYS = ("SteamAppId", "SteamGameId", "STEAM_COMPAT_DATA_PATH", "HEROIC_APP_NAME", "LUTRIS_GAME_UUID")
+_MARKS = ("STEAM_COMPAT_DATA_PATH", "HEROIC_APP_NAME", "LUTRIS_GAME_UUID")
+ENVIRON_LIMIT = 262144
+ENV_CACHE_MAX = 4096
+SHORTCUT_LOW = 0x02000000        # the low 32 bits of a non-Steam shortcut's game id
+SHORTCUT_MIN = 0x80000000        # non-Steam shortcut app ids have the high bit set
+
+# pid --> ((start time, cmdline), launcher environment); only the single scan worker touches it.
+_env_cache: dict[int, tuple[tuple[str, str], dict[str, str]]] = {}
+
+
+def _environ(pid_dir) -> dict[str, str]:
+    """The launcher variables of a process; any other variable is never kept."""
+    try:
+        with open(os.path.join(pid_dir, "environ"), "rb") as f:
+            raw = f.read(ENVIRON_LIMIT)
+    except OSError:
+        return {}
+    env = {}
+    for item in raw.split(b"\0"):
+        key, sep, value = item.partition(b"=")
+        if sep:
+            name = key.decode("utf-8", errors="replace")
+            if name in ENV_KEYS:
+                env[name] = value.decode("utf-8", errors="replace")
+    return env
+
+
+def _exe_path(pid_dir) -> str:
+    try:
+        return os.readlink(os.path.join(pid_dir, "exe")).removesuffix(" (deleted)")
+    except OSError:
+        return ""
+
+
+def _start_time(pid_dir) -> str:
+    """Field 22 of /proc/PID/stat: tells a reused pid from the process that had it before."""
+    stat = _read(pid_dir, "stat")
+    fields = stat.rpartition(")")[2].split()
+    return fields[19] if len(fields) > 19 else ""
+
+
+def _cached_environ(pid_dir, argv: list[str], seen: set[int] | None) -> dict[str, str]:
+    try:
+        pid = int(os.path.basename(pid_dir))
+    except ValueError:
+        return _environ(pid_dir)
+    key = (_start_time(pid_dir), "\0".join(argv))     # exec (and Wine) rewrites the command line
+    if seen is not None:
+        seen.add(pid)
+    cached = _env_cache.get(pid)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    env = _environ(pid_dir)
+    if len(_env_cache) >= ENV_CACHE_MAX and pid not in _env_cache:
+        _env_cache.clear()
+    _env_cache[pid] = (key, env)
+    return env
+
+
+def _steam_ids(env: dict[str, str]) -> set[str]:
+    ids = set()
+    app, gid = env.get("SteamAppId"), env.get("SteamGameId")
+    for value in (app, gid):
+        if value and value.isascii() and value.isdigit() and value != "0" and not value.startswith("0"):
+            ids.add(value)
+    compat = env.get("STEAM_COMPAT_DATA_PATH")
+    if compat:
+        last = os.path.basename(compat.rstrip("/"))
+        if last.isascii() and last.isdigit() and not last.startswith("0"):
+            ids.add(last)
+    if gid and gid.isascii() and gid.isdigit() and len(gid) <= 20:
+        number = int(gid)
+        if number & 0xFFFFFFFF == SHORTCUT_LOW and number >> 32 >= SHORTCUT_MIN:
+            ids.add(str(number >> 32))
+    return ids
+
+
+def is_game(comm: str, env: dict[str, str]) -> bool:
+    if comm in NOT_GAMES:
+        return False
+    marked = any(env.get(key) is not None for key in _MARKS)
+    return (marked or env.get("SteamAppId") not in (None, "", "0")
+            or env.get("SteamGameId") not in (None, "", "0"))
+
+
+def _tokens(comm: str, exe_path: str, env: dict[str, str] | None, need_path: bool) -> set[str]:
+    """The reserved match forms one process answers to."""
+    tokens = set()
+    if need_path and exe_path:
+        tokens.add(PATH + exe_path)
+    if env is not None and is_game(comm, env):
+        tokens.add(ANY)
+        tokens.update(STEAM + value for value in _steam_ids(env))
+    return tokens
+
+
 def scan(matches: list[str]) -> str | None | ScanResult:
+    need_env = any(m == ANY or m.startswith(STEAM) for m in matches)
+    if not need_env:
+        _env_cache.clear()          # no rule reads environ any more: keep nothing
     if not matches:
         return None
+    need_path = any(m.startswith(PATH) for m in matches)
+    seen: set[int] | None = set() if need_env else None
     found = set()
     for pid_dir in _pid_dirs():
         if pid_dir is INCOMPLETE:
@@ -98,9 +211,17 @@ def scan(matches: list[str]) -> str | None | ScanResult:
             continue
         comm, exe, argv = _process(pid_dir)
         names = _names(comm, exe, argv)
-        found.update(match for match in matches if match in names or (comm and match[:15] == comm))
+        if need_env or need_path:
+            names = {name for name in names if not name.startswith("@")}   # a process named "@any" is not a rule
+            env = _cached_environ(pid_dir, argv, seen) if need_env else None
+            names |= _tokens(comm, _exe_path(pid_dir) if need_path else "", env, need_path)
+        found.update(match for match in matches
+                     if match in names or (not match.startswith("@") and comm and match[:15] == comm))
         if matches[0] in found:
             return matches[0]
+    if seen is not None:            # a full pass: drop the processes that are gone
+        for pid in [pid for pid in _env_cache if pid not in seen]:
+            del _env_cache[pid]
     return next((match for match in matches if match in found), None)
 
 

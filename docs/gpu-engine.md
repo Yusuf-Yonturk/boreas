@@ -89,7 +89,7 @@ one integrated and one discrete GPU). Boreas writes cardwire's Smart mode and th
 leaves every decision to cardwire: it does not follow the power source and writes
 nothing more while cardwire stays in Smart. In cardwire 0.12 Smart keeps the dGPU
 blocked, like Integrated, until an app is allowed in cardwire (its app list, a
-`CARDWIRE_*` environment variable or `cardwire launch <program>`); games are not
+`CARDWIRE_*` environment variable, `cardwire launch <program>` or `boreasctl dgpu <program>`); games are not
 detected automatically. Because the dGPU is blocked, Boreas refuses Smart while a
 display is connected to the dGPU, as it does for Eco.
 
@@ -186,6 +186,58 @@ Strix G713PV (RTX 4060), with `cardwired` running and Boreas 0.1.12 plus this ba
 - A display on the dGPU: with a TV on the HDMI port (which the dGPU drives), Eco was
   refused with "A display is connected to the dGPU; refusing Eco", cardwire stayed in
   Hybrid and the dGPU stayed on.
+
+## PCI backend (opt-in)
+
+For laptops whose firmware has no Eco switch (no `dgpu_disable`), for example some muxless
+TUF and Vivobook models. It is offered only when there is no `dgpu_disable`, the MUX does
+not put the panel on the dGPU, and a built-in NVIDIA dGPU that is not the boot display sits
+next to another built-in display device (the iGPU). It is off until chosen with the **PCI**
+segment of the GPU engine row or `boreasctl gpu-backend pci`; selecting it changes nothing
+by itself.
+
+Eco then runs the same detach step as firmware Eco: stop `nvidia-persistenced` and
+`nvidia-powerd`, unload the NVIDIA modules and remove the dGPU's PCI functions. A busy
+dGPU postpones Eco exactly like firmware Eco, and Eco is refused while a display is
+connected to the dGPU. Standard scans the PCI bus again (with the empty PCIe port kept
+awake) and loads the driver. Boreas writes `/etc/boreas/gpu-pci-eco` while the dGPU is
+off the bus.
+
+The dGPU comes back with every boot. boreasd starts before the display manager and takes
+it off again when the saved mode is Eco. Boreas writes no modprobe blacklist and no udev
+rule: a blacklist does not reach a driver that the initramfs loads, and a vendor-wide
+udev rule would also remove an NVIDIA eGPU. Leaving the backend brings the dGPU back.
+Removal hides the dGPU from the system; whether the dGPU then reaches its lowest power
+state depends on the laptop's ACPI and is not measured. The backend is untested on real
+hardware.
+
+## Processes using the dGPU
+
+**dGPU processes** in the GPU card (`boreasctl gpu-users`) lists the processes that hold
+the dGPU's device files, with PID, user and systemd unit. **Close app** sends SIGTERM,
+**Force close** SIGKILL, each after a confirmation (`boreasctl gpu-kill <pid> [--force]`).
+The service checks every request again: the process must still hold the dGPU with the same
+start time, it must belong to the caller (the uid of the socket peer), and the desktop
+session (compositor, Xwayland, systemd, logind), system services and boreasd itself are
+never closed. Child processes are closed with it only when they pass the same checks.
+
+When Eco is postponed because the dGPU is busy, the window opens with **Switch now**
+(`boreasctl gpu eco --now`). It is offered only with the firmware and PCI backends and
+only when every holder can be closed; it closes them (SIGTERM, then SIGKILL after 3 s)
+and applies Eco. It closes nothing when that would not turn the dGPU off: Optimized on AC
+(the dGPU stays on there, the choice is only saved), Eco already active, a driver module
+that could not be unloaded, or a display wired to the dGPU with the PCI backend. On a Wayland desktop the compositor usually holds the dGPU, so Switch
+now is rarely offered there: Eco then still waits for the next boot.
+
+## Running a program on the dGPU
+
+`boreasctl dgpu <program> [args]` (or `boreas --dgpu <program> [args]`) starts a program
+on the dGPU. With the cardwire backend it runs `cardwire launch --gpu <id>` with the
+dGPU's id from `cardwire list`, so cardwire also allows it in Smart mode. Otherwise it
+sets the PRIME render offload variables (`__NV_PRIME_RENDER_OFFLOAD=1`,
+`__GLX_VENDOR_LIBRARY_NAME=nvidia`, `__VK_LAYER_NV_optimus=NVIDIA_only`; `DRI_PRIME=1`
+for other vendors) and runs the program. It refuses while the dGPU is off (Eco) and
+exits with 127 when the program cannot be started.
 
 ## History: the built-in eBPF engine
 

@@ -62,6 +62,12 @@ body:
       label: What does not work, or is missing from the window
       description: A card that is not shown means Boreas did not find that hardware. Say which one you expected.
   - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics (optional)
+      description: The text from Boreas, Settings --> System information --> Diagnostics, or the output of `boreasctl diagnostics`. Read it before you post it.
+      render: text
+  - type: textarea
     id: status
     attributes:
       label: boreasctl status

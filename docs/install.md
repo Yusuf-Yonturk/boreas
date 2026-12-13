@@ -7,7 +7,10 @@
 - Python 3.11 or newer.
 - PySide6 with Qt SVG, for the window.
 - Qt's Wayland plugin, for a sharp window on Wayland.
-- `kscreen-doctor`, for refresh rate control on KDE.
+- For refresh rate control, the display tool of your desktop: `kscreen-doctor` on KDE, `gdctl` on GNOME 48 or newer,
+  `hyprctl` on Hyprland, `wlr-randr` on sway and other wlroots desktops, `xrandr` in X11 sessions.
+- PipeWire, for the virtual microphone. Its noise suppression needs `noise-suppression-for-voice` or
+  `deepfilternet-ladspa`, its voice pitch `swh-plugins`.
 - Your user in the `wheel` group.
 
 Install Python and PySide6 with your distribution's package manager. On Arch or CachyOS:
@@ -68,12 +71,30 @@ To skip the question, set the language up front:
 sudo BOREAS_LANG=de ./install.sh
 ```
 
+The menu numbers every language. You can type the number or the language code (`de`, `zh_TW`).
 Each user can change the language later with the globe button in the window.
 
-| Language | Font package |
+These languages need a font that not every system has. The installer warns when fontconfig finds none.
+
+| Language | Arch/CachyOS | Fedora |
+|---|---|---|
+| Chinese (Simplified and Traditional), Japanese, Korean | `noto-fonts-cjk` | `google-noto-sans-cjk-fonts` |
+| Hindi, Nepali | `noto-fonts` | `google-noto-sans-devanagari-fonts` |
+| Arabic | `noto-fonts` | `google-noto-sans-arabic-fonts` |
+| Thai | `noto-fonts` | `google-noto-sans-thai-fonts` |
+| Bengali | `noto-fonts` | `google-noto-sans-bengali-fonts` |
+
+## Dictation
+
+Dictation is off until you turn it on in Settings. It needs these packages:
+
+| Package | Used for |
 |---|---|
-| Chinese, Japanese | `noto-fonts-cjk` |
-| Hindi, Arabic | `noto-fonts` |
+| `whisper-cpp` | `whisper-cli`, which turns speech into text on this computer |
+| `pipewire` | `pw-record`, which records the microphone |
+| `xdg-desktop-portal` and your desktop's portal (`xdg-desktop-portal-kde` on KDE) | the shortcut and typing the text |
+
+The speech model is downloaded from the Dictation card the first time.
 
 ## Arch and CachyOS package
 
@@ -126,6 +147,10 @@ There it is loaded as soon as it is built.
 
 With Secure Boot on, the module must be signed. See [Secure Boot](cpu-smu.md#secure-boot).
 
+## NixOS
+
+The repository is a flake with a NixOS module. See [nixos.md](nixos.md).
+
 ## What the installer changes
 
 - It masks `asusd`, `asus-shutdown`, `supergfxd` and `power-profiles-daemon`. It enables `boreasd`.
@@ -170,6 +195,9 @@ It also removes a copy installed with `--prefix` or under `/usr/local`.
 A service you had masked or disabled yourself before Boreas stays that way.
 If you first installed Boreas 0.1.7 or older, uninstall also unmasks services you masked yourself.
 Your settings stay in `/etc/boreas`.
+If you used the virtual microphone, turn it off in Boreas first. It runs as your own user unit, which
+`uninstall.sh` does not touch; afterwards run `systemctl --user disable --now boreas-mic.service`
+as your user (see [features](features.md)).
 
 ## Updating
 
@@ -195,3 +223,32 @@ sudo ./install.sh
 Then press **Quit** in the window and start `boreas` again.
 
 To turn the check off, use **Check for updates** in the tray menu. Or start Boreas with `BOREAS_NO_UPDATE_CHECK=1`.
+
+### Beta versions
+
+Settings --> Updates and files --> **Receive beta versions** also offers test builds. It is off by default
+and is not shown for a copy installed by a package.
+
+- A beta is a GitHub prerelease tagged `vX.Y.Z-beta.N` (for example `v0.1.18-beta.2`), and its
+  `boreas/__init__.py` says `__version__ = "0.1.18-beta.2"`. It is made with
+  `gh release create --prerelease`; other prerelease tags are ignored.
+- A beta sorts after the release before it and before its own final release:
+  0.1.17 < 0.1.18-beta.1 < 0.1.18-beta.2 < 0.1.18.
+- It installs through the same helper and password prompt as a normal update. **Release notes** opens
+  the release page on GitHub, because a beta has no CHANGELOG entry yet.
+- Turning the switch off offers the final release as soon as it is out. The helper never installs an
+  older version, so going back from a beta to the previous final release means installing it by hand.
+- The first beta can only be installed by a copy whose helper already knows the beta tag form, that is
+  a copy updated to the stable release that brought this switch. Older copies update to that stable
+  release first.
+- The `boreas-git` AUR package turns a beta version into `0.1.18beta2` for pacman, which sorts before
+  `0.1.18`.
+
+### System files
+
+Settings --> Updates and files --> **System files** checks the installed files and the service: program
+files and their version, the update helper, the commands, the service and its state, the sleep hook, the
+menu entry and icon, the settings file, the hand-over from asusd / supergfxd / power-profiles-daemon,
+the CPU temperature module and files older versions left. The list opens by itself when something is
+wrong. It only reads; to repair, run `sudo ./install.sh` in the Boreas folder again, or reinstall the
+package.

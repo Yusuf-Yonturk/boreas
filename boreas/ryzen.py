@@ -30,6 +30,48 @@ CHOICE_DEFAULT, CHOICE_USER = "default\n", "user\n"
 ABI = 2
 IOCTL = 0xC0204274  # _IOWR('B', 0x74, struct boreas_smu_req), 32 bytes
 OP_VERSION, OP_SET_TCTL = 1, 2
+# CPU tuning (boreas/tuning.py): power limits on the MP1 mailbox, Curve Optimizer on the PSMU.
+# A module older than these ops answers EINVAL; a CPU without them EOPNOTSUPP.
+OP_CAPS, OP_SET_LIMIT, OP_SET_CO_ALL, OP_GET_CO = 3, 4, 5, 6
+CAP_LIMITS, CAP_CO, CAP_CO_READ, CAP_PROBED = 0x1, 0x2, 0x4, 0x8
+# name -> (module kind, multiplier to the module's unit, service min, service max, unit).
+# The service ranges stay inside the module's (smu/boreas_smu.c boreas_smu_limit_range) and
+# inside what the firmware itself offers on the ASUS side (asus-armoury on a G713PV: ppt_pl1_spl
+# 30..130 W, ppt_pl2_sppt and ppt_pl3_fppt 65..130 W); TDC and the time constants follow
+# g-helper-linux's RyzenPower.cs bounds.
+LIMIT_KINDS = {
+    "stapm_w": (1, 1000, 30, 130, "W"),
+    "ppt_fast_w": (2, 1000, 65, 130, "W"),
+    "ppt_slow_w": (3, 1000, 65, 130, "W"),
+    "stapm_time_s": (4, 1, 1, 3600, "s"),
+    "slow_time_s": (5, 1, 1, 1000, "s"),
+    "tdc_a": (6, 1000, 20, 150, "A"),
+}
+# the names the user sees (catalog strings); the service's messages carry them so the GUI can
+# translate them
+LIMIT_LABELS = {
+    "stapm_w": "Sustained power (STAPM)",
+    "ppt_slow_w": "Slow boost power (slow PPT)",
+    "ppt_fast_w": "Fast boost power (fast PPT)",
+    "stapm_time_s": "Sustained power time",
+    "slow_time_s": "Slow boost time",
+    "tdc_a": "Current limit (TDC)",
+}
+# the write order: time constants first, then the power limits from the lowest up, then the current
+LIMIT_ORDER = ("stapm_time_s", "slow_time_s", "stapm_w", "ppt_slow_w", "ppt_fast_w", "tdc_a")
+# Curve Optimizer all-core offset in steps; only lowering, as on the AM5 BIOS (-30..+30)
+CO_MIN, CO_MAX = -30, 0
+
+
+def _what(op: int, kind: int) -> str:
+    """The setting a refused tuning op was for, as the user knows it."""
+    if op == OP_SET_LIMIT:
+        for name, (code, *_rest) in LIMIT_KINDS.items():
+            if code == kind:
+                return LIMIT_LABELS[name]
+        return "smu_limits"
+    return "co_all"
+
 
 OK, FAILED, UNKNOWN_CMD, REJECTED_PREREQ, BUSY = 0x01, 0xFF, 0xFE, 0xFD, 0xFC
 STATUS_NAMES = {FAILED: "failed", UNKNOWN_CMD: "unknown command",
@@ -49,12 +91,14 @@ class Family:
     # run on hardware with this module (docs/cpu-smu.md); every family in FAMILIES is on by
     # default, this only records what has been measured
     verified: bool = False
+    # CPU tuning (power limits, Curve Optimizer) offered by the module for this family
+    tuning: bool = False
 
 
 _RAVEN = Family("Raven Ridge / Picasso / Dali")
 _RENOIR = Family("Renoir / Lucienne / Cezanne", reapply=True)
 _MOBILE = Family("Van Gogh / Mendocino / Rembrandt / Phoenix / Hawk Point", reapply=True)
-_DRAGON = Family("Dragon Range / Raphael", verified=True)
+_DRAGON = Family("Dragon Range / Raphael", verified=True, tuning=True)
 _FIRE = Family("Fire Range / Granite Ridge")
 _STRIX = Family("Strix Point / Krackan Point / Strix Halo")
 
@@ -84,6 +128,19 @@ class SmuBusy(SmuError):
 
 class SmuAccessError(SmuError):
     """A bridge fault disables further SMU access in this process."""
+
+
+class SmuUnsupported(SmuError):
+    """The module does not offer a tuning op: too old (old=True) or not for this CPU. The bridge
+    stays usable for the temperature ceiling."""
+
+    def __init__(self, message: str, old: bool = False):
+        super().__init__(message)
+        self.old = old
+
+
+class SmuRejected(SmuError):
+    """The SMU answered a tuning command with a status other than OK. Nothing is latched."""
 
 
 def detect() -> Family | None:
@@ -148,6 +205,8 @@ class BridgeSmu:
         self.lock = threading.Lock()
         self.version: int | None = None
         self.error = ""
+        self._caps: int | None = None
+        self.module_old = False
 
     def _dev_path(self) -> str:
         return self.path or hw.p(DEVICE)
@@ -178,9 +237,15 @@ class BridgeSmu:
         import fcntl
         fcntl.ioctl(fd, IOCTL, buf, True)
 
-    def send(self, op: int, arg: int = 0) -> tuple[int, int]:
+    def send(self, op: int, arg: int = 0, kind: int = 0, latch: bool = True,
+             past_latch: bool = False) -> tuple[int, int]:
+        """latch=False (the tuning ops): an op the module refuses raises SmuUnsupported and a
+        value it refuses SmuError, both without latching the bridge, so a failed tuning write
+        never takes the temperature ceiling with it. A transport fault latches as always.
+        past_latch=True only for reset_co: the module keeps the PSMU apart from MP1."""
         with self.lock:
-            self.check_access()
+            if not past_latch:
+                self.check_access()
             if not self._opt_in():
                 raise self._fault(f"SMU opt-in ({OPT_IN_FILE}) is gone")
             try:
@@ -188,7 +253,7 @@ class BridgeSmu:
             except OSError as exc:
                 raise self._fault(f"Could not open the SMU module: {exc.strerror or exc}") from exc
             try:
-                buf = bytearray(struct.pack("<8I", ABI, op, arg, 0, 0, 0, 0, 0))
+                buf = bytearray(struct.pack("<8I", ABI, op, arg & 0xFFFFFFFF, 0, 0, kind, 0, 0))
                 try:
                     try:
                         self._ioctl(fd, buf)
@@ -205,13 +270,45 @@ class BridgeSmu:
                                 raise
                             raise SmuBusy("The BIOS is using the SMU mailbox (busy)") from again
                 except OSError as exc:
+                    if not latch and exc.errno in (errno.EINVAL, errno.ENOTTY):
+                        raise SmuUnsupported("The running boreas_smu module is older than this Boreas. Restart the "
+                                             "computer; if this stays, update boreas-smu-dkms or run install.sh again",
+                                             old=True) from exc
+                    if not latch and exc.errno == errno.EOPNOTSUPP:
+                        raise SmuUnsupported("CPU tuning is not supported on this device") from exc
+                    if not latch and exc.errno == errno.ERANGE:
+                        raise SmuError(f"Invalid value for {_what(op, kind)}") from exc
+                    if (not latch and op in (OP_SET_CO_ALL, OP_GET_CO)
+                            and exc.errno in (errno.ETIMEDOUT, errno.EIO)):
+                        # The Curve Optimizer goes through the PSMU, a mailbox of its own: when it
+                        # stops answering the module stops using it, and only the offset goes.
+                        # The MP1 mailbox (the Tctl ceiling, the limits) is untouched. A mailbox
+                        # that was only not ready (nothing written) is not wedged and the module
+                        # still offers the offset: ask it rather than guess.
+                        if self._caps:
+                            self._caps = self._caps_after_psmu_fault(fd)
+                        raise SmuUnsupported("The CPU did not take the Curve Optimizer offset") from exc
                     raise self._fault(f"SMU module call failed: {exc.strerror or exc}") from exc
                 _, _, _, status, result, _, _, _ = struct.unpack("<8I", buf)
                 if status not in RESPONSE_CODES:
+                    if not latch:
+                        # a tuning op: fails this write only, the ceiling stays
+                        raise SmuRejected(f"The SMU rejected the command ({hex(status)})")
                     raise self._fault(f"Invalid SMU response ({hex(status)})")
                 return status, result
             finally:
                 os.close(fd)
+
+    def _caps_after_psmu_fault(self, fd: int) -> int:
+        """GET_CAPS without the probe, on the open device (the lock is held)."""
+        fallback = self._caps & ~(CAP_CO | CAP_CO_READ)
+        buf = bytearray(struct.pack("<8I", ABI, OP_CAPS, 0, 0, 0, 0, 0, 0))
+        try:
+            self._ioctl(fd, buf)
+        except OSError:
+            return fallback
+        _, _, _, status, result, _, _, _ = struct.unpack("<8I", buf)
+        return result if status == OK else fallback
 
     def set(self, temp: int) -> None:
         self.check_access()
@@ -233,6 +330,65 @@ class BridgeSmu:
             raise self._fault(
                 f"The SMU rejected the command ({STATUS_NAMES.get(status, hex(status))})"
             )
+
+    # ---- CPU tuning ----------------------------------------------------------------
+
+    def caps(self, probe: bool = False) -> int:
+        """CAP_* bits of the loaded module; 0 without the bridge or with a module too old.
+        probe=True lets the module run its one read-only Curve Optimizer query (only after the
+        user switched CPU tuning on)."""
+        if not self.available() or self.f is None or not self.f.tuning:
+            return 0
+        if self._caps is not None and (not probe or self._caps & CAP_PROBED or not self._caps):
+            return self._caps
+        try:
+            status, result = self.send(OP_CAPS, 1 if probe else 0, latch=False)
+        except SmuUnsupported as exc:
+            self.module_old = exc.old
+            self._caps = 0
+            return 0
+        except SmuBusy:
+            return self._caps or 0  # asked again next time
+        except SmuError:
+            return 0
+        self._caps = result if status == OK else 0
+        return self._caps
+
+    def _tuning_status(self, status: int, what: str) -> None:
+        if status != OK:
+            # what (the limit) goes to the service log through the caller; the user sees the
+            # catalog message
+            raise SmuRejected(f"The SMU rejected the command ({STATUS_NAMES.get(status, hex(status))})")
+
+    def set_limit(self, kind: str, value: int) -> None:
+        if kind not in LIMIT_KINDS:
+            raise ValueError(f"Unknown CPU limit: {kind}")
+        code, mult, lo, hi, _unit = LIMIT_KINDS[kind]
+        if type(value) is not int or not lo <= value <= hi:
+            raise ValueError(f"{LIMIT_LABELS[kind]} must be {lo}..{hi} {_unit}")
+        status, _ = self.send(OP_SET_LIMIT, value * mult, kind=code, latch=False)
+        self._tuning_status(status, kind)
+
+    def set_co_all(self, value: int) -> None:
+        if type(value) is not int or not CO_MIN <= value <= CO_MAX:
+            raise ValueError(f"Curve Optimizer offset must be {CO_MIN}..{CO_MAX}")
+        status, _ = self.send(OP_SET_CO_ALL, value, latch=False)
+        self._tuning_status(status, "the Curve Optimizer offset")
+
+    def reset_co(self) -> None:
+        """The Curve Optimizer offset back to 0. It goes through the PSMU, so an MP1 fault that
+        latched the bridge does not stop it; the opt-in is still required."""
+        status, _ = self.send(OP_SET_CO_ALL, 0, latch=False, past_latch=True)
+        self._tuning_status(status, "the Curve Optimizer offset")
+
+    def get_co(self, ccd: int, core: int) -> int | None:
+        """The offset one core slot reports, or None when the slot does not answer (fused off)."""
+        if type(ccd) is not int or type(core) is not int or not 0 <= ccd <= 1 or not 0 <= core <= 7:
+            raise ValueError("ccd must be 0..1 and core 0..7")
+        status, result = self.send(OP_GET_CO, (ccd << 28) | (core << 20), latch=False)
+        if status != OK:
+            return None
+        return result - (1 << 32) if result & 0x80000000 else result
 
 
 if __name__ == "__main__":

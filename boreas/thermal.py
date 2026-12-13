@@ -69,9 +69,12 @@ class Baseline:
     boost_mode: str = "default"
     governor: str = "default"
     base: int = hw.BALANCED
+    epp_choice: str = "auto"  # the mode's own EPP; "auto" = the one the boost mode stands for
 
     @property
     def epp(self) -> str:
+        if self.epp_choice and self.epp_choice != "auto":
+            return self.epp_choice
         return hw.epp_for_boost_mode(self.boost_mode, self.base)
 
     @property

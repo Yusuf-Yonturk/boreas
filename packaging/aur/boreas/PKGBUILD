@@ -7,12 +7,20 @@ pkgdesc="Control panel for ASUS ROG and TUF laptops: performance modes, fan curv
 arch=('any')
 url="https://github.com/Yusuf-Yonturk/boreas"
 license=('GPL-3.0-only')
-depends=('python>=3.11' 'pyside6' 'qt6-svg' 'systemd' 'hicolor-icon-theme' 'boreas-smu-dkms')
+depends=('python>=3.11' 'pyside6' 'qt6-svg' 'systemd' 'hicolor-icon-theme' 'boreas-smu-dkms>=0.1.18')
 optdepends=('polkit: enable Boreas from its window instead of a terminal'
             'qt6-wayland: sharp UI on Wayland'
             'kscreen: refresh rate control on KDE Plasma'
-            'noto-fonts-cjk: Chinese and Japanese interface'
-            'noto-fonts: Hindi and Arabic interface')
+            'qt6-multimedia-ffmpeg: keyboard lighting that follows the screen colors'
+            'wlr-randr: refresh rate on sway and other wlroots desktops'
+            'xorg-xrandr: refresh rate on X11 sessions'
+            'noto-fonts-cjk: Chinese (Simplified, Traditional), Japanese and Korean interface'
+            'noto-fonts: Hindi, Nepali, Arabic, Thai and Bengali interface'
+            'whisper-cpp: dictation (speech to text)'
+            'xdg-desktop-portal: typing the dictated text and its shortcut'
+            'noise-suppression-for-voice: noise suppression for the virtual microphone'
+            'deepfilternet-ladspa: DeepFilterNet noise suppression for the virtual microphone'
+            'swh-plugins: voice pitch for the virtual microphone')
 install=boreas.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('c4d7e4baa043f03e49ba2cb8a3d005e251215a282deae6a9a929e2a52f5f74ed')

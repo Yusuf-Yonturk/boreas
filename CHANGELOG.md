@@ -3,6 +3,21 @@
 Boreas shows these notes from the **Release notes** link when a new version is available.
 Newest version first.
 
+## 0.1.18
+
+- **A Settings page with tabs.** Fans and power, Processor and Graphics card are tabs of one page; the window keeps its height and the tabs scroll. Each mode can set CPU Boost, the energy preference, the ASUS profile it starts from, active CPU threads, a fan response speed and a command to run when it starts
+- **Graphics card.** Live clocks, power, temperature and VRAM while the dGPU is awake; clock offsets and a power limit per mode (off by default); the apps that keep the dGPU awake, with a window to close them and switch at once
+- **Games.** A mode and a keyboard profile per game or for every game (Steam, Heroic, Lutris, Proton); the earlier mode comes back when the game exits
+- **Battery.** Health, cycles, watt-hours and time left, a one-time full charge, a keyboard profile on battery and a separate mode on a USB-C charger
+- **Desktop extras, all off until you turn them on.** Dictation with whisper.cpp on your own computer, an on-screen keyboard, gamepad navigation in the window and a virtual microphone with noise suppression through PipeWire
+- **More keys and switches.** The ROG key and Fn+F4 can run an action, plus camera, touchpad, boot sound, sleep type and keep running with the lid closed
+- **Live monitor, system information and diagnostics.** Graphs of the last 5 minutes, a system information window and a scrubbed diagnostics text for bug reports that is shown before anything is shared
+- **Refresh rate outside KDE.** The refresh rate row now works on GNOME 48 or newer (`gdctl`), Hyprland (`hyprctl`), sway and other wlroots desktops (`wlr-randr`) and in X11 sessions (`xrandr`), not only on KDE. Only the KDE path was tried on a real laptop; the others are tested with recorded tool output
+- **38 languages.** 27 machine-translated languages join the 11 core ones
+- **NixOS.** The repository is a flake with a package and a NixOS module; docs/nixos.md has the steps
+- **No false CPU boost error after a hot spell.** When the CPU temperature target turned boost back on, some cores took a moment to take the higher clock limit and Boreas reported "readback mismatch" for them although the limit was in place. It now waits up to 0.2 s for the cores to catch up
+- **CPU tuning needs the new module.** The CPU temperature module gains the tuning operations. The `boreas` package now needs `boreas-smu-dkms` 0.1.18 or newer, and the window says to restart when the running module is older than the installed one
+
 ## 0.1.17
 
 - **Full Turbo speed after CPU Boost was off.** When a mode with CPU Boost set to Disabled was followed by a mode with boost on, or when the CPU temperature target turned boost back on, the CPU stayed at its base clock until a reboot. This has been so since 0.1.6. Boreas now raises the CPU's frequency limit again whenever it turns boost on. On a ROG Strix G713PV (Ryzen 9 7845HX), Turbo after such a mode went from 2954 MHz to 3675 MHz under full load

@@ -57,6 +57,10 @@ Sonra uygulama menüsünden **Boreas**'ı açın ve **Boreas'ı etkinleştir**'i
 
 Ayrıntılar [docs/install.md](docs/install.md#arch-and-cachyos-package) dosyasında.
 
+### NixOS
+
+Depo, NixOS modülü olan bir flake: onu sistem flake'inize ekleyip `services.boreas.enable = true;` yazın. Ayrıntılar [docs/nixos.md](docs/nixos.md) dosyasında.
+
 ## Özellikler
 
 - Sessiz, Dengeli ve Turbo modları. Kendi modlarınızı da ekleyebilirsiniz.
@@ -72,8 +76,11 @@ Ayrıntılar [docs/install.md](docs/install.md#arch-and-cachyos-package) dosyas�
 - Klavye profilleri: kaydedip aralarında geçtiğiniz ışık ayarları ve oyun çalışırken kendiliğinden uygulanan oyuna özel profil.
 - CPU sıcaklığını, GPU modunu ya da pili izleyen klavye rengi.
 - Pil şarj limiti.
-- Yenileme hızı ve panel overdrive. Yenileme hızı için KDE gerekir.
-- 11 dil, Açık ve Koyu'ya ek 60 tema, uygulama içinden güncelleme.
+- Yenileme hızı ve panel overdrive. Yenileme hızı KDE, GNOME 48+, Hyprland, sway ve öbür wlroots masaüstlerinde ve X11'de çalışır.
+- Sesle yazdırma: bir kısayolu basılı tutup konuşun, metin yazdığınız yere yazılsın. Tanıma whisper.cpp ile bilgisayarınızda yapılır. Siz açana kadar kapalıdır.
+- Ekran klavyesi (ABD ve Türkçe tuş etiketleri) ve pencerede oyun koluyla gezinme; ikisi de Ayarlar, Masaüstü kartında. Klavye için `/dev/uinput` yazma izni gerekir; Boreas bu izni değiştirmez.
+- PipeWire üzerinden gürültü engelleme, ekolayzır, yankı, yankılanma ve ses perdesi sunan sanal mikrofon. Siz açana kadar kapalıdır.
+- 11 temel dil ve makineyle çevrilmiş 27 dil daha, Açık ve Koyu'ya ek 60 tema, uygulama içinden güncelleme.
 
 Tam tablo ve henüz olmayanların listesi [docs/features.md](docs/features.md) dosyasında.
 

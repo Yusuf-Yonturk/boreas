@@ -1,0 +1,427 @@
+"""The Live monitor window: temperatures, fans, power, load and memory over the last 5 minutes.
+
+The window asks the service for one sample a second while it is shown (the service reads the sensors: CPU
+package power needs root) and stops asking when it is hidden. The history lives as long as the window object.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+
+from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+
+from .. import prefs
+from ..i18n import _, tr_msg
+from .common import T, bus, fs, run_async, u, uv
+from .scenes import SceneDialog
+from .widgets import card, fan_icon
+
+POLL_MS = 1000
+SPAN_S = 300.0      # the last 5 minutes
+HISTORY = 300       # one point a second
+GAP_S = 3.5         # a longer step between two points breaks the line (a pause, a hidden window, a slow reply)
+
+# Fixed colors: the theme keys cpu/gpu/mid are one grey in the light and dark themes.
+COLORS = {"cpu": "#4cc2ff", "gpu": "#ff5c5c", "igpu": "#b48cff", "mid": "#5ad17a",
+          "power": "#ff9f43", "battery": "#f2c94c"}
+
+# Translated series names (the test_i18n catalog check reads this table).
+LABELS = {
+    "fan_cpu": "CPU fan", "fan_gpu": "GPU fan", "fan_mid": "Mid fan",
+    "cpu_w": "Package power", "battery_w": "Battery drain",
+    "cpu_load": "CPU load", "gpu_load": "GPU load",
+    "ram": "RAM", "vram": "Video memory",
+}
+# Names that are the same in every language.
+PLAIN = {"cpu_temp": "CPU", "igpu_temp": "iGPU", "gpu_temp": "GPU", "gpu_w": "GPU", "cpu_w_ppt": "PPT"}
+CARD_TITLES = {"temp": "Temperature", "fans": "Fan speed", "power": "Power and load", "memory": "Memory"}
+GPU_REASONS = {"asleep": "GPU is asleep, not read so it can stay asleep", "off": "GPU is off"}
+GPU_SERIES = ("gpu_temp", "gpu_w", "gpu_load", "vram")
+
+# card -> graphs; graph = (scale, [(series key, color)])
+CARDS = {
+    "temp": [("temp", [("cpu_temp", "cpu"), ("igpu_temp", "igpu"), ("gpu_temp", "gpu")])],
+    "fans": [("rpm", [("fan_cpu", "cpu"), ("fan_gpu", "gpu"), ("fan_mid", "mid")])],
+    "power": [("watts", [("cpu_w", "cpu"), ("gpu_w", "gpu"), ("battery_w", "battery")]),
+              ("percent", [("cpu_load", "cpu"), ("gpu_load", "gpu")])],
+    "memory": [("percent", [("ram", "cpu"), ("vram", "gpu")])],
+}
+SERIES = [key for graphs in CARDS.values() for _scale, series in graphs for key, _c in series]
+
+_MONITOR_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' "
+    "stroke='{c}' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'>"
+    "<path d='M2 2.5v11h12'/><path d='M4.2 10.6l2.6-3.4 2.3 2 3.4-4.6'/></svg>"
+)
+
+
+def monitor_icon(color: str):
+    """The header button's small line chart."""
+    return fan_icon(color, _MONITOR_SVG)
+
+
+def _num(v) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)
+
+
+def _pct(used, total) -> float | None:
+    used, total = _num(used), _num(total)
+    return used * 100 / total if used is not None and total else None
+
+
+def extract(sample: dict) -> dict:
+    """The value of every series in one service sample (None when it is not known)."""
+    fans = sample.get("fans") if isinstance(sample.get("fans"), dict) else {}
+    g = sample.get("gpu") if isinstance(sample.get("gpu"), dict) else {}
+    return {
+        "cpu_temp": _num(sample.get("cpu_temp")),
+        "igpu_temp": _num(sample.get("igpu_temp")),
+        "gpu_temp": _num(sample.get("gpu_temp")),
+        "fan_cpu": _num(fans.get("cpu")),
+        "fan_gpu": _num(fans.get("gpu")),
+        "fan_mid": _num(fans.get("mid")),
+        "cpu_w": _num(sample.get("cpu_w")),
+        "gpu_w": _num(sample.get("gpu_w")),
+        "battery_w": _num(sample.get("battery_w")),
+        "cpu_load": _num(sample.get("cpu_load")),
+        "gpu_load": _num(g.get("load")),
+        "ram": _pct(sample.get("ram_used_kb"), sample.get("ram_total_kb")),
+        "vram": _pct(g.get("mem_used_mb"), g.get("mem_total_mb")),
+    }
+
+
+def scale_top(scale: str, peak: float | None) -> float:
+    peak = peak or 0
+    if scale == "temp":
+        return 100 if peak <= 100 else 120  # grid lines on whole steps (20 or 25 degrees)
+    if scale == "percent":
+        return 100
+    if scale == "rpm":
+        return math.ceil(max(peak, 6000) / 1000) * 1000
+    return max(30, math.ceil(peak / 10) * 10)  # watts
+
+
+def scale_bottom(scale: str) -> float:
+    return 20 if scale == "temp" else 0
+
+
+def axis_label(scale: str, v: float) -> str:
+    """One grid line's label. The temperature scale stays in Celsius; only its label follows the unit."""
+    if scale == "rpm":
+        return f"{v / 1000:g}k" if v else "0"
+    if scale == "temp" and prefs.TEMP_UNIT == "f":
+        return f"{prefs.temp_number(v)}°"
+    return f"{v:g}" + {"temp": "°", "percent": "%", "watts": " W"}.get(scale, "")
+
+
+def line_runs(points, now: float) -> list:
+    """The connected pieces of one series inside the last SPAN_S: a missing value or a step longer
+    than GAP_S between two points starts a new piece."""
+    runs, run, prev_t = [], [], None
+    for t, v in points:
+        if now - t > SPAN_S or v is None or (prev_t is not None and t - prev_t > GAP_S):
+            if run:
+                runs.append(run)
+            run = []
+        if now - t > SPAN_S or v is None:
+            prev_t = None
+            continue
+        run.append((t, v))
+        prev_t = t
+    if run:
+        runs.append(run)
+    return runs
+
+
+class LineGraph(QWidget):
+    """Lines over the last 5 minutes, drawn against the time each point arrived."""
+
+    def __init__(self, window, scale: str, series: list, parent=None):
+        super().__init__(parent)
+        self.window_ = window
+        self.scale = scale
+        self.series = series
+        self.setMinimumHeight(uv(120))
+        bus.changed.connect(self.update)
+
+    def _area(self) -> QRectF:
+        return QRectF(u(44), uv(8), self.width() - u(44) - u(8), self.height() - uv(8) - uv(10))
+
+    def shown(self) -> list:
+        w = self.window_
+        return [(k, c) for k, c in self.series if k not in w.hidden and w.has_data(k)]
+
+    def top(self) -> float:
+        now = self.window_.last_t
+        peak = max((v for k, _c in self.shown() for t, v in self.window_.history[k]
+                    if v is not None and now is not None and now - t <= SPAN_S), default=0)
+        return scale_top(self.scale, peak)
+
+    def paintEvent(self, _e):
+        qp = QPainter(self)
+        qp.setRenderHint(QPainter.Antialiasing)
+        a = self._area()
+        lo, hi = scale_bottom(self.scale), self.top()
+        small = QFont(self.font())
+        small.setPixelSize(fs(12, 11))
+        qp.setFont(small)
+        grid = QPen(QColor(T["grid"]))
+        for i in range(5):
+            v = lo + (hi - lo) * i / 4
+            y = a.bottom() - i / 4 * a.height()
+            qp.setPen(grid)
+            qp.drawLine(QPointF(a.left(), y), QPointF(a.right(), y))
+            qp.setPen(QColor(T["dim"]))
+            text = axis_label(self.scale, v)
+            qp.drawText(QRectF(0, y - 8, u(40), 16), Qt.AlignRight | Qt.AlignVCenter, text)
+        for minute in range(6):
+            x = a.right() - minute * 60 / SPAN_S * a.width()
+            qp.setPen(grid)
+            qp.drawLine(QPointF(x, a.top()), QPointF(x, a.bottom()))
+        now = self.window_.last_t
+        if now is None:
+            return
+        for key, color in self.shown():
+            path = QPainterPath()
+            for run in line_runs(self.window_.history[key], now):
+                for i, (t, v) in enumerate(run):
+                    x = a.right() - (now - t) / SPAN_S * a.width()
+                    y = a.bottom() - (min(max(v, lo), hi) - lo) / (hi - lo) * a.height()
+                    if i == 0:
+                        path.moveTo(x, y)
+                    else:
+                        path.lineTo(x, y)
+            pen = QPen(QColor(COLORS[color]), 2)
+            pen.setJoinStyle(Qt.RoundJoin)
+            pen.setCapStyle(Qt.RoundCap)
+            qp.setPen(pen)
+            qp.setBrush(Qt.NoBrush)
+            qp.drawPath(path)
+
+
+class LegendItem(QLabel):
+    """A colored dot, the series name and its live value. A click hides or shows the series."""
+
+    def __init__(self, window, key: str, color: str):
+        super().__init__()
+        self.window_, self.key, self.color = window, key, color
+        self.setCursor(Qt.PointingHandCursor)
+        self.setTextFormat(Qt.RichText)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.window_.toggle(self.key)
+
+    def render(self, name: str, value: str, hidden: bool):
+        dot = COLORS[self.color] if not hidden else T["dim"]
+        mark = "○" if hidden else "●"
+        style = f"color:{T['dim']};" if hidden else ""
+        self.setText(f'<span style="color:{dot};">{mark}</span> <span style="{style}">{name}</span> '
+                     f'<span style="color:{T["dim"]};">{value}</span>')
+
+
+class MonitorWindow(SceneDialog):
+    """Non-modal, resizable. Built once by the main window and shown again."""
+
+    def __init__(self, main):
+        super().__init__(None, Qt.Window)
+        self.main = main
+        self.settings = main.settings
+        self.setObjectName("root")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setWindowIcon(main.windowIcon())
+        self.setWindowTitle(_("Live monitor"))
+        self.setModal(False)
+        self.setSizeGripEnabled(True)
+        self.history = {k: deque(maxlen=HISTORY) for k in SERIES}
+        self.sample: dict = {}
+        self.last_t: float | None = None
+        self.busy = False
+        self.paused = False
+        self.error = ""
+        hidden = self.settings.value("monitor_hidden", [])
+        if isinstance(hidden, str):
+            hidden = [hidden]
+        self.hidden = {k for k in (hidden or []) if k in SERIES}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(u(20), uv(18), u(20), uv(20))
+        root.setSpacing(uv(12))
+        head = QHBoxLayout()
+        title = QLabel(_("Live monitor"))
+        title.setObjectName("title")
+        head.addWidget(title)
+        head.addStretch(1)
+        span = QLabel(_("Last 5 minutes"))
+        span.setObjectName("dim")
+        head.addWidget(span)
+        self.pause_btn = QPushButton(_("Pause"))
+        self.pause_btn.setObjectName("btn")
+        self.pause_btn.setCursor(Qt.PointingHandCursor)
+        self.pause_btn.clicked.connect(self.toggle_pause)
+        head.addWidget(self.pause_btn)
+        root.addLayout(head)
+        self.note = QLabel()
+        self.note.setObjectName("dim")
+        self.note.setTextFormat(Qt.PlainText)
+        self.note.setWordWrap(True)
+        self.note.hide()
+        root.addWidget(self.note)
+
+        grid = QGridLayout()
+        grid.setSpacing(u(12))
+        self.cards: dict = {}
+        self.graphs: list = []
+        self.legend: dict = {}
+        for i, (name, graphs) in enumerate(CARDS.items()):
+            frame, lay, _info = card(_(CARD_TITLES[name]))
+            lay.addSpacing(uv(8))
+            for scale, series in graphs:
+                legend = QHBoxLayout()
+                legend.setSpacing(u(14))
+                for key, color in series:
+                    item = LegendItem(self, key, color)
+                    self.legend[key] = item
+                    legend.addWidget(item)
+                legend.addStretch(1)
+                lay.addLayout(legend)
+                graph = LineGraph(self, scale, series)
+                self.graphs.append(graph)
+                lay.addWidget(graph, 1)
+            self.cards[name] = frame
+            grid.addWidget(frame, i // 2, i % 2)
+        for r in range(2):
+            grid.setRowStretch(r, 1)
+        root.addLayout(grid, 1)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(POLL_MS)
+        self.timer.timeout.connect(self.tick)
+        bus.changed.connect(self.render)
+        geometry = self.settings.value("monitor_geometry")
+        if not (isinstance(geometry, QByteArray) and self.restoreGeometry(geometry)):
+            self.resize(u(720), uv(800))
+        self.render()
+
+    # ---- polling ----
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self.paused:
+            self.timer.start()
+            self.tick()
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.timer.stop()
+        self.settings.setValue("monitor_geometry", self.saveGeometry())
+
+    def closeEvent(self, e):
+        self.timer.stop()
+        super().closeEvent(e)
+
+    def tick(self):
+        if self.busy:
+            return  # a slow reply: never stack requests
+        self.busy = True
+        run_async(lambda: self.main.call("monitor", timeout=5), self._got)
+
+    def _got(self, r):
+        self.busy = False
+        if isinstance(r, Exception) or not isinstance(r, dict):
+            self.error = tr_msg(str(r))  # the history stays; the next tick tries again
+            self.render()
+            return
+        self.error = ""
+        self.add_sample(r, time.monotonic())
+
+    def add_sample(self, sample: dict, now: float):
+        for key, value in extract(sample).items():
+            self.history[key].append((now, value))
+        self.sample = sample
+        self.last_t = now
+        self.render()
+
+    def toggle_pause(self):
+        self.paused = not self.paused
+        if self.paused:
+            self.timer.stop()
+        elif self.isVisible():
+            self.timer.start()
+            self.tick()
+        self.render()
+
+    def toggle(self, key: str):
+        self.hidden ^= {key}
+        self.settings.setValue("monitor_hidden", sorted(self.hidden))
+        self.render()
+
+    def has_data(self, key: str) -> bool:
+        return any(v is not None for _t, v in self.history[key])
+
+    # ---- drawing ----
+
+    def gpu_state(self) -> str | None:
+        g = self.sample.get("gpu")
+        return g.get("state") if isinstance(g, dict) else None
+
+    def name(self, key: str) -> str:
+        if key == "cpu_w" and self.sample.get("cpu_w_src") == "amdgpu":
+            return PLAIN["cpu_w_ppt"]
+        return _(LABELS[key]) if key in LABELS else PLAIN[key]
+
+    def value_text(self, key: str) -> str:
+        if key in GPU_SERIES and self.gpu_state() not in (None, "ok"):
+            return "-"
+        v = extract(self.sample).get(key) if self.sample else None
+        if v is None:
+            return "-"
+        s, g = self.sample, self.sample.get("gpu") or {}
+        if key.endswith("_temp"):
+            return f"{prefs.temp_number(v)}{prefs.temp_unit_symbol()}"
+        if key.startswith("fan_"):
+            return f"{v:.0f} rpm"
+        if key.endswith("_w"):
+            return f"{v:.1f} W"
+        if key == "cpu_load":
+            mhz = _num(s.get("cpu_mhz"))
+            return f"{v:.0f}%" + (f" · {mhz:.0f} MHz" if mhz else "")
+        if key == "gpu_load":
+            mhz = _num(g.get("clock_mhz"))
+            return f"{v:.0f}%" + (f" · {mhz:.0f} MHz" if mhz else "")
+        if key == "ram":
+            return f"{v:.0f}% · {s['ram_used_kb'] / 1048576:.1f} / {s['ram_total_kb'] / 1048576:.1f} GB"
+        if key == "vram":
+            return f"{v:.0f}% · {g['mem_used_mb']:.0f} / {g['mem_total_mb']:.0f} MB"
+        return f"{v:g}"
+
+    def render(self):
+        self.pause_btn.setText(_("Resume") if self.paused else _("Pause"))
+        reason = GPU_REASONS.get(self.gpu_state() or "")
+        note = self.error or (_(reason) if reason else "")
+        self.note.setText(note)
+        self.note.setVisible(bool(note))
+        for key, item in self.legend.items():
+            # a series with no reading at all is not on this laptop; a GPU one stays while the GPU sleeps
+            known = self.has_data(key) or (key in GPU_SERIES and self.gpu_state() not in (None, "missing", "skipped"))
+            item.setVisible(known)
+            item.render(self.name(key), self.value_text(key), key in self.hidden)
+        for name, frame in self.cards.items():
+            keys = [k for _s, series in CARDS[name] for k, _c in series]
+            frame.setVisible(self.last_t is None or any(not self.legend[k].isHidden() for k in keys))
+        for graph in self.graphs:
+            graph.update()
+
+    def reveal(self):
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()

@@ -1,15 +1,273 @@
 """Arayüz çevirileri. Anahtar: İngilizce kaynak metin; değer: ORDER sırasıyla çeviriler.
 
-Yeni dil eklemek: ORDER'a kodu, her satıra çeviriyi, i18n.LANGUAGES'a adı ekleyin.
+Çekirdek diller (ORDER) bu dosyada; diğer diller boreas/locales/<kod>.py içinde (EXTRA, CONTRIBUTING.md).
 {ad} biçimindeki yer tutucular çeviride aynen kalmalı (testler denetler).
 """
 
 ORDER = ("tr", "zh", "hi", "es", "ar", "fr", "pt", "ru", "de", "ja")
 
 _T = {
+    # ---- dGPU state, recovery, TGP and GPU tuning ----
+    "dGPU active": (
+        "dGPU açık", "独显已唤醒", "dGPU सक्रिय", "dGPU activa", "dGPU نشطة",
+        "dGPU active", "dGPU ativa", "dGPU активна", "dGPU aktiv", "dGPU 動作中"),
+    "dGPU asleep": (
+        "dGPU uyuyor", "独显休眠中", "dGPU स्लीप में", "dGPU en reposo", "dGPU في وضع السكون",
+        "dGPU en veille", "dGPU em repouso", "dGPU спит", "dGPU schläft", "dGPU スリープ中"),
+    "dGPU off": (
+        "dGPU kapalı", "独显已关闭", "dGPU बंद", "dGPU apagada", "dGPU متوقفة",
+        "dGPU éteinte", "dGPU desligada", "dGPU выключена", "dGPU aus", "dGPU オフ"),
+    "dGPU not found": (
+        "dGPU bulunamadı", "未找到独显", "dGPU नहीं मिला", "dGPU no encontrada", "لم يُعثر على dGPU",
+        "dGPU introuvable", "dGPU não encontrada", "dGPU не найдена", "dGPU nicht gefunden", "dGPU が見つかりません"),
+    "PCI power state: {state}": (
+        "PCI güç durumu: {state}", "PCI 电源状态：{state}", "PCI पावर स्थिति: {state}", "Estado de energía PCI: {state}",
+        "حالة طاقة PCI: {state}", "État d'alimentation PCI : {state}", "Estado de energia PCI: {state}",
+        "Состояние питания PCI: {state}", "PCI-Energiezustand: {state}", "PCI 電源状態: {state}"),
+    "dGPU did not turn back on": (
+        "dGPU geri açılmadı", "独显未能重新开启", "dGPU फिर से चालू नहीं हुआ", "La dGPU no se volvió a encender",
+        "لم تعد dGPU إلى العمل", "La dGPU ne s'est pas rallumée", "A dGPU não voltou a ligar",
+        "dGPU не включилась снова", "Die dGPU ist nicht wieder angegangen", "dGPU が再びオンになりませんでした"),
+    "The dGPU was switched on but is not on the PCI bus. Boreas can wake the PCIe port and scan the bus again. If that fails, restart the computer.": (
+        "dGPU açıldı ama PCI veri yolunda görünmüyor. Boreas PCIe portunu uyandırıp yolu yeniden tarayabilir. Olmazsa bilgisayarı yeniden başlatın.",
+        "独显已开启，但不在 PCI 总线上。Boreas 可以唤醒 PCIe 端口并重新扫描总线。如果仍然失败，请重启电脑。",
+        "dGPU चालू किया गया, लेकिन PCI बस पर नहीं दिख रहा। Boreas PCIe पोर्ट को जगाकर बस को फिर से स्कैन कर सकता है। अगर यह काम न करे, तो कंप्यूटर रीस्टार्ट करें।",
+        "La dGPU se encendió, pero no aparece en el bus PCI. Boreas puede despertar el puerto PCIe y volver a escanear el bus. Si eso falla, reinicie el equipo.",
+        "تم تشغيل dGPU لكنها لا تظهر على ناقل PCI. يمكن لـ Boreas إيقاظ منفذ PCIe وإعادة فحص الناقل. إذا لم ينجح ذلك، فأعد تشغيل الحاسوب.",
+        "La dGPU a été allumée mais n'apparaît pas sur le bus PCI. Boreas peut réveiller le port PCIe et analyser à nouveau le bus. En cas d'échec, redémarrez l'ordinateur.",
+        "A dGPU foi ligada, mas não está no barramento PCI. O Boreas pode acordar a porta PCIe e verificar o barramento de novo. Se não funcionar, reinicie o computador.",
+        "dGPU включена, но её нет на шине PCI. Boreas может разбудить порт PCIe и заново просканировать шину. Если это не поможет, перезагрузите компьютер.",
+        "Die dGPU wurde eingeschaltet, ist aber nicht am PCI-Bus. Boreas kann den PCIe-Port aufwecken und den Bus neu durchsuchen. Wenn das nicht hilft, starten Sie den Computer neu.",
+        "dGPU はオンになりましたが、PCI バス上にありません。Boreas は PCIe ポートを起こしてバスを再スキャンできます。うまくいかない場合はコンピューターを再起動してください。"),
+    "Try to recover": (
+        "Kurtarmayı dene", "尝试恢复", "रिकवर करके देखें", "Intentar recuperar", "محاولة الاستعادة",
+        "Tenter de récupérer", "Tentar recuperar", "Попробовать восстановить", "Wiederherstellen versuchen", "復旧を試す"),
+    "The dGPU is back.": (
+        "dGPU geri geldi.", "独显已恢复。", "dGPU वापस आ गया।", "La dGPU ha vuelto.", "عادت dGPU.",
+        "La dGPU est revenue.", "A dGPU voltou.", "dGPU снова доступна.", "Die dGPU ist wieder da.", "dGPU が戻りました。"),
+    "The dGPU is still missing. Restart the computer.": (
+        "dGPU hâlâ yok. Bilgisayarı yeniden başlatın.", "仍然找不到独显。请重启电脑。",
+        "dGPU अब भी नहीं मिला। कंप्यूटर रीस्टार्ट करें।", "La dGPU sigue sin aparecer. Reinicie el equipo.",
+        "لا تزال dGPU مفقودة. أعد تشغيل الحاسوب.", "La dGPU est toujours absente. Redémarrez l'ordinateur.",
+        "A dGPU continua ausente. Reinicie o computador.", "dGPU по-прежнему нет. Перезагрузите компьютер.",
+        "Die dGPU fehlt weiterhin. Starten Sie den Computer neu.", "dGPU はまだ見つかりません。コンピューターを再起動してください。"),
+    "Nothing to recover: the dGPU is present": (
+        "Kurtarılacak bir şey yok: dGPU yerinde", "无需恢复：独显已存在", "रिकवर करने को कुछ नहीं: dGPU मौजूद है",
+        "No hay nada que recuperar: la dGPU está presente", "لا شيء لاستعادته: dGPU موجودة",
+        "Rien à récupérer : la dGPU est présente", "Nada a recuperar: a dGPU está presente",
+        "Восстанавливать нечего: dGPU на месте", "Nichts wiederherzustellen: Die dGPU ist vorhanden",
+        "復旧の必要はありません: dGPU は存在します"),
+    "dGPU recovery needs the firmware GPU engine": (
+        "dGPU kurtarma için Firmware GPU motoru gerekir", "恢复独显需要使用固件 GPU 引擎",
+        "dGPU रिकवरी के लिए फ़र्मवेयर GPU इंजन चाहिए", "La recuperación de la dGPU necesita el motor GPU Firmware",
+        "تتطلب استعادة dGPU محرك GPU الخاص بالبرنامج الثابت", "La récupération de la dGPU nécessite le moteur GPU Firmware",
+        "A recuperação da dGPU precisa do motor GPU Firmware", "Для восстановления dGPU нужен движок GPU «Прошивка»",
+        "Die dGPU-Wiederherstellung braucht die GPU-Engine Firmware", "dGPU の復旧にはファームウェア GPU エンジンが必要です"),
+    "GPU TGP limit": (
+        "GPU TGP sınırı", "GPU TGP 限制", "GPU TGP सीमा", "Límite de TGP de la GPU", "حد TGP لوحدة GPU",
+        "Limite TGP du GPU", "Limite de TGP da GPU", "Предел TGP GPU", "GPU-TGP-Grenze", "GPU TGP 上限"),
+    "Base TGP: {w} W": (
+        "Temel TGP: {w} W", "基础 TGP：{w} W", "बेस TGP: {w} W", "TGP base: {w} W", "TGP الأساسي: {w} W",
+        "TGP de base : {w} W", "TGP base: {w} W", "Базовый TGP: {w} Вт", "Basis-TGP: {w} W", "ベース TGP: {w} W"),
+    "GPU power limit": (
+        "GPU güç sınırı", "GPU 功耗限制", "GPU पावर सीमा", "Límite de potencia de la GPU", "حد طاقة GPU",
+        "Limite de puissance du GPU", "Limite de potência da GPU", "Предел мощности GPU", "GPU-Leistungsgrenze", "GPU 電力制限"),
+    "Limit set by the firmware: {w} W": (
+        "Sınırı donanım yazılımı belirliyor: {w} W", "限制由固件设定：{w} W", "सीमा फ़र्मवेयर तय करता है: {w} W",
+        "Límite fijado por el firmware: {w} W", "الحد يحدده البرنامج الثابت: {w} W", "Limite fixée par le firmware : {w} W",
+        "Limite definido pelo firmware: {w} W", "Предел задаёт прошивка: {w} Вт", "Grenze von der Firmware gesetzt: {w} W",
+        "ファームウェアが設定した上限: {w} W"),
+    "GPU power limit must be {lo}..{hi} W": (
+        "GPU güç sınırı {lo}..{hi} W olmalı", "GPU 功耗限制必须为 {lo}..{hi} W", "GPU पावर सीमा {lo}..{hi} W होनी चाहिए",
+        "El límite de potencia de la GPU debe ser {lo}..{hi} W", "يجب أن يكون حد طاقة GPU بين {lo}..{hi} W",
+        "La limite de puissance du GPU doit être de {lo}..{hi} W", "O limite de potência da GPU deve ser {lo}..{hi} W",
+        "Предел мощности GPU должен быть {lo}..{hi} Вт", "Die GPU-Leistungsgrenze muss {lo}..{hi} W sein",
+        "GPU 電力制限は {lo}..{hi} W にしてください"),
+    "GPU power limit is not supported on this device": (
+        "GPU güç sınırı bu cihazda desteklenmiyor", "此设备不支持 GPU 功耗限制", "इस डिवाइस पर GPU पावर सीमा समर्थित नहीं है",
+        "Este dispositivo no admite el límite de potencia de la GPU", "حد طاقة GPU غير مدعوم على هذا الجهاز",
+        "La limite de puissance du GPU n'est pas prise en charge sur cet appareil",
+        "O limite de potência da GPU não é suportado neste dispositivo", "Предел мощности GPU не поддерживается на этом устройстве",
+        "Die GPU-Leistungsgrenze wird auf diesem Gerät nicht unterstützt", "このデバイスは GPU 電力制限に対応していません"),
+    "GPU tuning": (
+        "GPU ayarı", "GPU 调校", "GPU ट्यूनिंग", "Ajuste de la GPU", "ضبط GPU",
+        "Réglage du GPU", "Ajuste da GPU", "Настройка GPU", "GPU-Tuning", "GPU チューニング"),
+    "Apply GPU tuning": (
+        "GPU ayarını uygula", "应用 GPU 调校", "GPU ट्यूनिंग लागू करें", "Aplicar el ajuste de la GPU", "تطبيق ضبط GPU",
+        "Appliquer le réglage du GPU", "Aplicar o ajuste da GPU", "Применять настройку GPU", "GPU-Tuning anwenden",
+        "GPU チューニングを適用"),
+    "Core clock offset": (
+        "Çekirdek saat ofseti", "核心频率偏移", "कोर क्लॉक ऑफ़सेट", "Desfase del reloj del núcleo", "إزاحة تردد النواة",
+        "Décalage de fréquence du cœur", "Deslocamento do clock do núcleo", "Смещение частоты ядра", "Kerntakt-Offset",
+        "コアクロックオフセット"),
+    "Memory clock offset": (
+        "Bellek saat ofseti", "显存频率偏移", "मेमोरी क्लॉक ऑफ़सेट", "Desfase del reloj de memoria", "إزاحة تردد الذاكرة",
+        "Décalage de fréquence mémoire", "Deslocamento do clock da memória", "Смещение частоты памяти", "Speichertakt-Offset",
+        "メモリクロックオフセット"),
+    "Core clock limit": (
+        "Çekirdek saat sınırı", "核心频率上限", "कोर क्लॉक सीमा", "Límite del reloj del núcleo", "حد تردد النواة",
+        "Limite de fréquence du cœur", "Limite do clock do núcleo", "Предел частоты ядра", "Kerntakt-Grenze",
+        "コアクロック上限"),
+    "Memory clock limit": (
+        "Bellek saat sınırı", "显存频率上限", "मेमोरी क्लॉक सीमा", "Límite del reloj de memoria", "حد تردد الذاكرة",
+        "Limite de fréquence mémoire", "Limite do clock da memória", "Предел частоты памяти", "Speichertakt-Grenze",
+        "メモリクロック上限"),
+    "Offsets and limits are written to the NVIDIA driver while the dGPU is awake and again whenever it wakes up.": (
+        "Ofsetler ve sınırlar dGPU uyanıkken NVIDIA sürücüsüne yazılır ve dGPU her uyandığında yeniden yazılır.",
+        "偏移和上限会在独显唤醒时写入 NVIDIA 驱动，并在每次唤醒时重新写入。",
+        "ऑफ़सेट और सीमाएँ dGPU के जागे रहने पर NVIDIA ड्राइवर में लिखी जाती हैं, और हर बार जागने पर फिर से लिखी जाती हैं।",
+        "Los desfases y límites se escriben en el controlador de NVIDIA mientras la dGPU está activa y de nuevo cada vez que se despierta.",
+        "تُكتب الإزاحات والحدود في برنامج تشغيل NVIDIA أثناء عمل dGPU، ثم من جديد كلما استيقظت.",
+        "Les décalages et limites sont écrits dans le pilote NVIDIA quand la dGPU est éveillée, puis à chaque réveil.",
+        "Os deslocamentos e limites são gravados no driver da NVIDIA enquanto a dGPU está ativa e de novo sempre que ela acorda.",
+        "Смещения и пределы записываются в драйвер NVIDIA, пока dGPU активна, и заново при каждом её пробуждении.",
+        "Offsets und Grenzen werden in den NVIDIA-Treiber geschrieben, solange die dGPU wach ist, und bei jedem Aufwachen erneut.",
+        "オフセットと上限は dGPU の動作中に NVIDIA ドライバーへ書き込まれ、dGPU が起きるたびに再び書き込まれます。"),
+    "Clock offsets can make the GPU unstable or crash the display. They are limited to {core} MHz for the core and {mem} MHz for the memory. Continue?": (
+        "Saat ofsetleri GPU'yu kararsız yapabilir ya da ekranı çökertebilir. Çekirdekte {core} MHz, bellekte {mem} MHz ile sınırlıdır. Devam edilsin mi?",
+        "频率偏移可能导致 GPU 不稳定或显示崩溃。核心偏移限制为 {core} MHz，显存为 {mem} MHz。要继续吗？",
+        "क्लॉक ऑफ़सेट GPU को अस्थिर कर सकते हैं या डिस्प्ले क्रैश कर सकते हैं। कोर के लिए सीमा {core} MHz और मेमोरी के लिए {mem} MHz है। जारी रखें?",
+        "Los desfases de reloj pueden volver inestable la GPU o bloquear la pantalla. Se limitan a {core} MHz para el núcleo y {mem} MHz para la memoria. ¿Continuar?",
+        "قد تجعل إزاحات التردد وحدة GPU غير مستقرة أو تتسبب في انهيار العرض. الحد هو {core} MHz للنواة و{mem} MHz للذاكرة. هل تريد المتابعة؟",
+        "Les décalages de fréquence peuvent rendre le GPU instable ou faire planter l'affichage. Ils sont limités à {core} MHz pour le cœur et {mem} MHz pour la mémoire. Continuer ?",
+        "Deslocamentos de clock podem deixar a GPU instável ou travar a tela. Eles são limitados a {core} MHz no núcleo e {mem} MHz na memória. Continuar?",
+        "Смещения частот могут сделать GPU нестабильной или обрушить вывод изображения. Они ограничены {core} МГц для ядра и {mem} МГц для памяти. Продолжить?",
+        "Takt-Offsets können die GPU instabil machen oder die Anzeige abstürzen lassen. Sie sind auf {core} MHz für den Kern und {mem} MHz für den Speicher begrenzt. Fortfahren?",
+        "クロックオフセットは GPU を不安定にしたり、画面をクラッシュさせたりすることがあります。上限はコア {core} MHz、メモリ {mem} MHz です。続行しますか？"),
+    "GPU status": (
+        "GPU durumu", "GPU 状态", "GPU स्थिति", "Estado de la GPU", "حالة GPU",
+        "État du GPU", "Estado da GPU", "Состояние GPU", "GPU-Status", "GPU の状態"),
+    "Core clock": (
+        "Çekirdek saati", "核心频率", "कोर क्लॉक", "Reloj del núcleo", "تردد النواة",
+        "Fréquence du cœur", "Clock do núcleo", "Частота ядра", "Kerntakt", "コアクロック"),
+    "Memory clock": (
+        "Bellek saati", "显存频率", "मेमोरी क्लॉक", "Reloj de memoria", "تردد الذاكرة",
+        "Fréquence mémoire", "Clock da memória", "Частота памяти", "Speichertakt", "メモリクロック"),
+    "Power draw": (
+        "Güç tüketimi", "功耗", "बिजली खपत", "Consumo", "استهلاك الطاقة",
+        "Consommation", "Consumo", "Потребление", "Leistungsaufnahme", "消費電力"),
+    "Temperature": (
+        "Sıcaklık", "温度", "तापमान", "Temperatura", "درجة الحرارة",
+        "Température", "Temperatura", "Температура", "Temperatur", "温度"),
+    "Load": (
+        "Kullanım", "负载", "लोड", "Carga", "الحمل",
+        "Charge", "Carga", "Нагрузка", "Auslastung", "負荷"),
+    "Video memory": (
+        "Video belleği", "显存", "वीडियो मेमोरी", "Memoria de vídeo", "ذاكرة الفيديو",
+        "Mémoire vidéo", "Memória de vídeo", "Видеопамять", "Grafikspeicher", "ビデオメモリ"),
+    "Performance state": (
+        "Performans durumu", "性能状态", "परफ़ॉर्मेंस स्थिति", "Estado de rendimiento", "حالة الأداء",
+        "État de performance", "Estado de desempenho", "Состояние производительности", "Leistungszustand", "パフォーマンス状態"),
+    "Throttle reason": (
+        "Kısma nedeni", "降频原因", "थ्रॉटल का कारण", "Motivo de limitación", "سبب الخنق",
+        "Motif de bridage", "Motivo da limitação", "Причина троттлинга", "Drosselungsgrund", "スロットルの理由"),
+    "PCIe link": (
+        "PCIe bağlantısı", "PCIe 链路", "PCIe लिंक", "Enlace PCIe", "رابط PCIe",
+        "Liaison PCIe", "Link PCIe", "Канал PCIe", "PCIe-Verbindung", "PCIe リンク"),
+    "The dGPU is asleep. Status appears when it wakes up.": (
+        "dGPU uyuyor. Uyandığında durum görünür.", "独显正在休眠。唤醒后会显示状态。",
+        "dGPU स्लीप में है। जागने पर स्थिति दिखेगी।", "La dGPU está en reposo. El estado aparece cuando se despierta.",
+        "dGPU في وضع السكون. تظهر الحالة عندما تستيقظ.", "La dGPU est en veille. L'état s'affiche à son réveil.",
+        "A dGPU está em repouso. O estado aparece quando ela acordar.", "dGPU спит. Состояние появится, когда она проснётся.",
+        "Die dGPU schläft. Der Status erscheint, wenn sie aufwacht.", "dGPU はスリープ中です。起きると状態が表示されます。"),
+    "Live status is paused on battery so the dGPU can sleep.": (
+        "Pilde canlı durum duraklatılır, böylece dGPU uyuyabilir.", "使用电池时暂停实时状态，以便独显可以休眠。",
+        "बैटरी पर लाइव स्थिति रुकी रहती है ताकि dGPU स्लीप में जा सके।",
+        "Con batería, el estado en vivo se pausa para que la dGPU pueda dormir.",
+        "تتوقف الحالة المباشرة على البطارية حتى تتمكن dGPU من السكون.",
+        "Sur batterie, l'état en direct est suspendu pour que la dGPU puisse se mettre en veille.",
+        "Na bateria, o estado ao vivo fica pausado para que a dGPU possa entrar em repouso.",
+        "От батареи живое состояние приостановлено, чтобы dGPU могла уснуть.",
+        "Im Akkubetrieb ist der Live-Status pausiert, damit die dGPU schlafen kann.",
+        "バッテリー使用時は dGPU がスリープできるようライブ状態を一時停止します。"),
+    "Idle": (
+        "Boşta", "空闲", "निष्क्रिय", "Inactiva", "خامل",
+        "Inactif", "Ociosa", "Простой", "Leerlauf", "アイドル"),
+    "Power limit": (
+        "Güç sınırı", "功耗限制", "पावर सीमा", "Límite de potencia", "حد الطاقة",
+        "Limite de puissance", "Limite de potência", "Предел мощности", "Leistungsgrenze", "電力制限"),
+    "Thermal slowdown": (
+        "Isıl kısma", "过热降频", "तापीय धीमापन", "Reducción térmica", "تباطؤ حراري",
+        "Ralentissement thermique", "Redução térmica", "Тепловое замедление", "Thermische Drosselung", "熱による減速"),
+    "Power brake": (
+        "Güç freni", "功率制动", "पावर ब्रेक", "Freno de potencia", "مكابح الطاقة",
+        "Frein de puissance", "Freio de potência", "Тормоз по питанию", "Leistungsbremse", "パワーブレーキ"),
+    "Clock setting": (
+        "Saat ayarı", "频率设置", "क्लॉक सेटिंग", "Ajuste de reloj", "إعداد التردد",
+        "Réglage de fréquence", "Ajuste de clock", "Настройка частоты", "Takteinstellung", "クロック設定"),
+    "None": (
+        "Yok", "无", "कोई नहीं", "Ninguno", "لا يوجد",
+        "Aucun", "Nenhum", "Нет", "Keiner", "なし"),
+    "The GPU needs a reset after this clock setting. GPU tuning was turned off for this mode.": (
+        "Bu saat ayarından sonra GPU'nun sıfırlanması gerekiyor. Bu mod için GPU ayarı kapatıldı.",
+        "此频率设置后 GPU 需要重置。已为此模式关闭 GPU 调校。",
+        "इस क्लॉक सेटिंग के बाद GPU को रीसेट करना होगा। इस मोड के लिए GPU ट्यूनिंग बंद कर दी गई।",
+        "La GPU necesita reiniciarse tras este ajuste de reloj. El ajuste de la GPU se desactivó para este modo.",
+        "تحتاج GPU إلى إعادة ضبط بعد إعداد التردد هذا. تم إيقاف ضبط GPU لهذا الوضع.",
+        "Le GPU doit être réinitialisé après ce réglage de fréquence. Le réglage du GPU a été désactivé pour ce mode.",
+        "A GPU precisa ser reiniciada após este ajuste de clock. O ajuste da GPU foi desligado para este modo.",
+        "После этой настройки частоты GPU требуется сброс. Настройка GPU для этого режима отключена.",
+        "Die GPU braucht nach dieser Takteinstellung einen Reset. Das GPU-Tuning wurde für diesen Modus ausgeschaltet.",
+        "このクロック設定の後、GPU のリセットが必要です。このモードの GPU チューニングはオフにしました。"),
+    "GPU tuning was not applied after the last crash. Check the values and apply it again.": (
+        "Son çökmeden sonra GPU ayarı uygulanmadı. Değerleri kontrol edip yeniden uygulayın.",
+        "上次崩溃后未应用 GPU 调校。请检查数值后重新应用。",
+        "पिछले क्रैश के बाद GPU ट्यूनिंग लागू नहीं की गई। मान जाँचें और फिर से लागू करें।",
+        "El ajuste de la GPU no se aplicó tras el último bloqueo. Revise los valores y vuelva a aplicarlo.",
+        "لم يُطبَّق ضبط GPU بعد آخر انهيار. تحقق من القيم ثم طبّقه من جديد.",
+        "Le réglage du GPU n'a pas été appliqué après le dernier plantage. Vérifiez les valeurs et appliquez-le à nouveau.",
+        "O ajuste da GPU não foi aplicado após a última falha. Verifique os valores e aplique de novo.",
+        "Настройка GPU не применена после последнего сбоя. Проверьте значения и примените её снова.",
+        "Das GPU-Tuning wurde nach dem letzten Absturz nicht angewendet. Prüfen Sie die Werte und wenden Sie es erneut an.",
+        "前回のクラッシュ後、GPU チューニングは適用されていません。値を確認してから再度適用してください。"),
+    "Could not apply the GPU tuning: {error}": (
+        "GPU ayarı uygulanamadı: {error}", "无法应用 GPU 调校：{error}", "GPU ट्यूनिंग लागू नहीं हो सकी: {error}",
+        "No se pudo aplicar el ajuste de la GPU: {error}", "تعذر تطبيق ضبط GPU: {error}",
+        "Impossible d'appliquer le réglage du GPU : {error}", "Não foi possível aplicar o ajuste da GPU: {error}",
+        "Не удалось применить настройку GPU: {error}", "GPU-Tuning konnte nicht angewendet werden: {error}",
+        "GPU チューニングを適用できませんでした: {error}"),
+    "GPU core clock offset must be {lo}..{hi} MHz": (
+        "GPU çekirdek saat ofseti {lo}..{hi} MHz olmalı", "GPU 核心频率偏移必须为 {lo}..{hi} MHz",
+        "GPU कोर क्लॉक ऑफ़सेट {lo}..{hi} MHz होना चाहिए", "El desfase del reloj del núcleo de la GPU debe ser {lo}..{hi} MHz",
+        "يجب أن تكون إزاحة تردد نواة GPU بين {lo}..{hi} MHz", "Le décalage de fréquence du cœur du GPU doit être de {lo}..{hi} MHz",
+        "O deslocamento do clock do núcleo da GPU deve ser {lo}..{hi} MHz", "Смещение частоты ядра GPU должно быть {lo}..{hi} МГц",
+        "Der GPU-Kerntakt-Offset muss {lo}..{hi} MHz sein", "GPU コアクロックオフセットは {lo}..{hi} MHz にしてください"),
+    "GPU memory clock offset must be {lo}..{hi} MHz": (
+        "GPU bellek saat ofseti {lo}..{hi} MHz olmalı", "GPU 显存频率偏移必须为 {lo}..{hi} MHz",
+        "GPU मेमोरी क्लॉक ऑफ़सेट {lo}..{hi} MHz होना चाहिए", "El desfase del reloj de memoria de la GPU debe ser {lo}..{hi} MHz",
+        "يجب أن تكون إزاحة تردد ذاكرة GPU بين {lo}..{hi} MHz", "Le décalage de fréquence mémoire du GPU doit être de {lo}..{hi} MHz",
+        "O deslocamento do clock da memória da GPU deve ser {lo}..{hi} MHz", "Смещение частоты памяти GPU должно быть {lo}..{hi} МГц",
+        "Der GPU-Speichertakt-Offset muss {lo}..{hi} MHz sein", "GPU メモリクロックオフセットは {lo}..{hi} MHz にしてください"),
     "Add game...": (
         "Oyun ekle…", "添加游戏…", "गेम जोड़ें…", "Añadir juego…", "إضافة لعبة…",
         "Ajouter un jeu…", "Adicionar jogo…", "Добавить игру…", "Spiel hinzufügen…", "ゲームを追加…"),
+    "Hold Shift to drag all points together": (
+        "Tüm noktaları birlikte sürüklemek için Shift tuşunu basılı tutun", "按住 Shift 可同时拖动所有点",
+        "सभी पॉइंट एक साथ खींचने के लिए Shift दबाए रखें", "Mantén pulsado Shift para arrastrar todos los puntos a la vez",
+        "اضغط مع الاستمرار على Shift لسحب كل النقاط معًا", "Maintenez Maj pour déplacer tous les points ensemble",
+        "Segure Shift para arrastar todos os pontos juntos", "Удерживайте Shift, чтобы перетаскивать все точки вместе",
+        "Halten Sie die Umschalttaste gedrückt, um alle Punkte gemeinsam zu ziehen", "Shift キーを押したままにすると、すべての点をまとめてドラッグできます"),
+    "Fan response": (
+        "Fan tepkisi", "风扇响应", "फ़ैन रिस्पॉन्स", "Respuesta del ventilador", "استجابة المروحة",
+        "Réactivité du ventilateur", "Resposta da ventoinha", "Отклик вентилятора", "Lüfterreaktion", "ファンの応答"),
+    "Ramp up": ("Hızlanma", "加速", "गति बढ़ना", "Aceleración", "التسارع", "Accélération", "Aceleração", "Разгон", "Hochfahren", "加速"),
+    "Ramp down": ("Yavaşlama", "减速", "गति घटना", "Desaceleración", "التباطؤ", "Ralentissement", "Desaceleração", "Замедление", "Herunterfahren", "減速"),
+    "Very low": ("Çok düşük", "很低", "बहुत कम", "Muy baja", "منخفضة جدًا", "Très faible", "Muito baixa", "Очень низкий", "Sehr niedrig", "とても低い"),
+    "Low": ("Düşük", "低", "कम", "Baja", "منخفضة", "Faible", "Baixa", "Низкий", "Niedrig", "低い"),
+    "Medium": ("Orta", "中", "मध्यम", "Media", "متوسطة", "Moyenne", "Média", "Средний", "Mittel", "中"),
+    "High": ("Yüksek", "高", "अधिक", "Alta", "عالية", "Élevée", "Alta", "Высокий", "Hoch", "高い"),
+    "Very high": ("Çok yüksek", "很高", "बहुत अधिक", "Muy alta", "عالية جدًا", "Très élevée", "Muito alta", "Очень высокий", "Sehr hoch", "とても高い"),
+    "How fast the fan speeds up or slows down when the temperature changes. Applies to the whole mode.": (
+        "Sıcaklık değişince fanın ne kadar çabuk hızlanıp yavaşladığı. Modun tamamı için geçerlidir.",
+        "温度变化时风扇加速或减速的快慢。适用于整个模式。",
+        "तापमान बदलने पर फ़ैन कितनी जल्दी तेज़ या धीमा होता है। पूरे मोड पर लागू होता है।",
+        "La rapidez con la que el ventilador acelera o frena cuando cambia la temperatura. Se aplica a todo el modo.",
+        "مدى سرعة تسارع المروحة أو تباطئها عند تغيّر درجة الحرارة. ينطبق على الوضع بأكمله.",
+        "La rapidité avec laquelle le ventilateur accélère ou ralentit quand la température change. S'applique à tout le mode.",
+        "A rapidez com que a ventoinha acelera ou desacelera quando a temperatura muda. Vale para o modo inteiro.",
+        "Как быстро вентилятор ускоряется или замедляется при изменении температуры. Действует для всего режима.",
+        "Wie schnell der Lüfter bei Temperaturänderungen hoch- oder herunterfährt. Gilt für den ganzen Modus.",
+        "温度が変わったときにファンが速くなったり遅くなったりする速さです。モード全体に適用されます。"),
     "On AC": (
         "Prizde", "接通电源", "चार्जर पर", "Con cargador", "على الشاحن",
         "Sur secteur", "Na tomada", "От сети", "Am Netz", "AC電源使用時"),
@@ -41,7 +299,6 @@ _T = {
         "Fan rengi", "风扇键颜色", "पंखे की कुंजी का रंग", "Color de la tecla del ventilador",
         "لون مفتاح المروحة", "Couleur de la touche du ventilateur", "Cor da tecla da ventoinha",
         "Цвет клавиши вентилятора", "Farbe der Lüftertaste", "ファンキーの色"),
-    "More": ("Daha fazla", "更多", "और", "Más", "المزيد", "Plus", "Mais", "Ещё", "Mehr", "その他"),
     "Follows mode": (
         "Moda göre", "随性能模式变化", "मोड के अनुसार", "Según el modo", "حسب الوضع",
         "Selon le mode", "Conforme o modo", "По режиму", "Je nach Modus", "モードに連動"),
@@ -51,6 +308,20 @@ _T = {
         "Réglage de couleur de la touche du ventilateur non valide", "Definição inválida da cor da tecla da ventoinha",
         "Недопустимая настройка цвета клавиши вентилятора", "Ungültige Farbeinstellung für die Lüftertaste",
         "ファンキーの色設定が無効です"),
+    "Fn lock": (
+        "Fn kilidi", "Fn 锁定", "Fn लॉक", "Bloqueo de Fn", "قفل Fn",
+        "Verrouillage Fn", "Bloqueio de Fn", "Блокировка Fn", "Fn-Sperre", "Fn ロック"),
+    "Fn lock is not supported on this keyboard": (
+        "Bu klavyede Fn kilidi desteklenmiyor", "此键盘不支持 Fn 锁定", "इस कीबोर्ड पर Fn लॉक समर्थित नहीं है",
+        "Este teclado no admite el bloqueo de Fn", "لا تدعم لوحة المفاتيح هذه قفل Fn",
+        "Ce clavier ne prend pas en charge le verrouillage Fn", "Este teclado não suporta o bloqueio de Fn",
+        "Эта клавиатура не поддерживает блокировку Fn", "Diese Tastatur unterstützt keine Fn-Sperre",
+        "このキーボードは Fn ロックに対応していません"),
+    "Invalid Fn lock value": (
+        "Geçersiz Fn kilidi değeri", "Fn 锁定值无效", "Fn लॉक का मान अमान्य है",
+        "Valor de bloqueo de Fn no válido", "قيمة قفل Fn غير صالحة",
+        "Valeur de verrouillage Fn non valide", "Valor de bloqueio de Fn inválido",
+        "Недопустимое значение блокировки Fn", "Ungültiger Wert für die Fn-Sperre", "Fn ロックの値が無効です"),
     "Open Boreas": ("Boreas'ı aç", "打开 Boreas", "Boreas खोलें", "Abrir Boreas", "فتح Boreas", "Ouvrir Boreas", "Abrir Boreas", "Открыть Boreas", "Boreas öffnen", "Boreas を開く"),
     "Next mode": ("Sonraki mod", "下一个模式", "अगला मोड", "Modo siguiente", "الوضع التالي", "Mode suivant", "Próximo modo", "Следующий режим", "Nächster Modus", "次のモード"),
     "Nothing": ("Hiçbir şey yapma", "不执行操作", "कुछ न करें", "No hacer nada", "لا شيء", "Ne rien faire", "Não fazer nada", "Ничего не делать", "Keine Aktion", "何もしない"),
@@ -109,6 +380,49 @@ _T = {
         "No se encontraron programas en ejecución.", "لم يُعثر على برامج قيد التشغيل.",
         "Aucun programme en cours d'exécution trouvé.", "Nenhum programa em execução foi encontrado.",
         "Запущенные программы не найдены.", "Keine laufenden Programme gefunden.", "実行中のプログラムが見つかりません。"),
+    "Any game": (
+        "Herhangi bir oyun", "任意游戏", "कोई भी गेम", "Cualquier juego", "أي لعبة",
+        "N'importe quel jeu", "Qualquer jogo", "Любая игра", "Beliebiges Spiel", "すべてのゲーム"),
+    "Any game started by Steam, Heroic or Lutris": (
+        "Steam, Heroic veya Lutris ile başlatılan herhangi bir oyun", "由 Steam、Heroic 或 Lutris 启动的任意游戏",
+        "Steam, Heroic या Lutris से शुरू किया गया कोई भी गेम", "Cualquier juego iniciado con Steam, Heroic o Lutris",
+        "أي لعبة تُشغَّل عبر Steam أو Heroic أو Lutris", "N'importe quel jeu lancé par Steam, Heroic ou Lutris",
+        "Qualquer jogo iniciado pelo Steam, Heroic ou Lutris", "Любая игра, запущенная через Steam, Heroic или Lutris",
+        "Jedes Spiel, das über Steam, Heroic oder Lutris gestartet wird", "Steam、Heroic、Lutris から起動したすべてのゲーム"),
+    "Steam game...": (
+        "Steam oyunu...", "Steam 游戏...", "Steam गेम...", "Juego de Steam...", "لعبة Steam...",
+        "Jeu Steam...", "Jogo da Steam...", "Игра Steam...", "Steam-Spiel...", "Steam のゲーム..."),
+    "Program path...": (
+        "Program yolu...", "程序路径...", "प्रोग्राम का पथ...", "Ruta del programa...", "مسار البرنامج...",
+        "Chemin du programme...", "Caminho do programa...", "Путь к программе...", "Programmpfad...", "プログラムのパス..."),
+    "No Steam games found.": (
+        "Steam oyunu bulunamadı.", "未找到 Steam 游戏。", "कोई Steam गेम नहीं मिला।", "No se encontraron juegos de Steam.",
+        "لم يُعثر على ألعاب Steam.", "Aucun jeu Steam trouvé.", "Nenhum jogo da Steam foi encontrado.",
+        "Игры Steam не найдены.", "Keine Steam-Spiele gefunden.", "Steam のゲームが見つかりません。"),
+    "Pick a program file, not a script.": (
+        "Betik değil, program dosyası seçin.", "请选择程序文件，而不是脚本。", "स्क्रिप्ट नहीं, प्रोग्राम फ़ाइल चुनें।",
+        "Elija un archivo de programa, no un script.", "اختر ملف برنامج، لا ملفًا نصيًا برمجيًا.",
+        "Choisissez un fichier programme, pas un script.", "Escolha um arquivo de programa, não um script.",
+        "Выберите файл программы, а не скрипт.", "Wählen Sie eine Programmdatei, kein Skript.",
+        "スクリプトではなくプログラムファイルを選んでください。"),
+    "Start the AppImage, then pick it with {action}": (
+        "AppImage'ı başlatın, sonra {action} ile seçin", "请先启动该 AppImage，再用“{action}”选择它",
+        "पहले AppImage चलाएँ, फिर उसे {action} से चुनें", "Inicie el AppImage y luego elíjalo con {action}",
+        "شغّل ملف AppImage، ثم اختره عبر {action}", "Lancez l'AppImage, puis choisissez-la avec {action}",
+        "Inicie o AppImage e depois escolha-o com {action}", "Запустите AppImage, затем выберите его через {action}",
+        "Starten Sie das AppImage und wählen Sie es dann mit {action}", "AppImage を起動してから {action} で選んでください"),
+    "Steam game {id}": (
+        "Steam oyunu {id}", "Steam 游戏 {id}", "Steam गेम {id}", "Juego de Steam {id}", "لعبة Steam {id}",
+        "Jeu Steam {id}", "Jogo da Steam {id}", "Игра Steam {id}", "Steam-Spiel {id}", "Steam のゲーム {id}"),
+    "Invalid Steam app ID": (
+        "Geçersiz Steam uygulama kimliği", "Steam 应用 ID 无效", "Steam ऐप आईडी अमान्य है",
+        "ID de aplicación de Steam no válido", "معرّف تطبيق Steam غير صالح", "ID d'application Steam invalide",
+        "ID de aplicativo da Steam inválido", "Недопустимый ID приложения Steam", "Ungültige Steam-App-ID",
+        "Steam アプリ ID が無効です"),
+    "Invalid program path": (
+        "Geçersiz program yolu", "程序路径无效", "प्रोग्राम का पथ अमान्य है", "Ruta de programa no válida",
+        "مسار البرنامج غير صالح", "Chemin de programme invalide", "Caminho de programa inválido",
+        "Недопустимый путь к программе", "Ungültiger Programmpfad", "プログラムのパスが無効です"),
     "No keyboard lighting to save": (
         "Kaydedilecek klavye aydınlatması yok", "没有可保存的键盘灯光设置", "सहेजने के लिए कोई कीबोर्ड प्रकाश सेटिंग नहीं है",
         "No hay ajustes de iluminación del teclado que guardar", "لا توجد إعدادات إضاءة للوحة المفاتيح لحفظها",
@@ -167,6 +481,43 @@ _T = {
         "Impossible d'appliquer le profil de clavier du jeu : {e}", "Não foi possível aplicar o perfil de teclado do jogo: {e}",
         "Не удалось применить профиль клавиатуры для игры: {e}", "Das Tastaturprofil des Spiels konnte nicht angewendet werden: {e}",
         "ゲームのキーボードプロファイルを適用できませんでした: {e}"),
+    "Could not apply the game performance mode: {e}": (
+        "Oyun modu uygulanamadı: {e}", "无法应用游戏性能模式：{e}", "गेम का परफ़ॉर्मेंस मोड लागू नहीं हो सका: {e}",
+        "No se pudo aplicar el modo de rendimiento del juego: {e}", "تعذّر تطبيق وضع الأداء للعبة: {e}",
+        "Impossible d'appliquer le mode de performance du jeu : {e}", "Não foi possível aplicar o modo de desempenho do jogo: {e}",
+        "Не удалось применить режим производительности для игры: {e}",
+        "Der Leistungsmodus des Spiels konnte nicht angewendet werden: {e}",
+        "ゲームのパフォーマンスモードを適用できませんでした: {e}"),
+    "Could not apply the battery keyboard profile: {e}": (
+        "Pildeki klavye profili uygulanamadı: {e}", "无法应用电池键盘配置：{e}", "बैटरी की कीबोर्ड प्रोफ़ाइल लागू नहीं हो सकी: {e}",
+        "No se pudo aplicar el perfil de teclado para batería: {e}", "تعذّر تطبيق ملف إعدادات لوحة المفاتيح للبطارية: {e}",
+        "Impossible d'appliquer le profil de clavier sur batterie : {e}",
+        "Não foi possível aplicar o perfil de teclado da bateria: {e}",
+        "Не удалось применить профиль клавиатуры для батареи: {e}",
+        "Das Tastaturprofil für den Akkubetrieb konnte nicht angewendet werden: {e}",
+        "バッテリー用のキーボードプロファイルを適用できませんでした: {e}"),
+    "Could not restore the charge limit: {e}": (
+        "Şarj sınırı geri yüklenemedi: {e}", "无法恢复充电上限：{e}", "चार्ज सीमा बहाल नहीं हो सकी: {e}",
+        "No se pudo restaurar el límite de carga: {e}", "تعذّرت استعادة حد الشحن: {e}",
+        "Impossible de rétablir la limite de charge : {e}", "Não foi possível restaurar o limite de carga: {e}",
+        "Не удалось восстановить предел заряда: {e}", "Das Ladelimit konnte nicht wiederhergestellt werden: {e}",
+        "充電上限を元に戻せませんでした: {e}"),
+    "Charge limit is not supported on this device": (
+        "Bu cihazda şarj sınırı desteklenmiyor", "此设备不支持充电上限", "इस डिवाइस पर चार्ज सीमा समर्थित नहीं है",
+        "Este dispositivo no admite el límite de carga", "حد الشحن غير مدعوم على هذا الجهاز",
+        "La limite de charge n'est pas prise en charge sur cet appareil",
+        "O limite de carga não é suportado neste dispositivo", "Предел заряда не поддерживается на этом устройстве",
+        "Das Ladelimit wird auf diesem Gerät nicht unterstützt", "このデバイスは充電上限に対応していません"),
+    "Connect the charger first": (
+        "Önce şarj aletini tak", "请先连接充电器", "पहले चार्जर लगाएँ", "Conecta primero el cargador", "وصّل الشاحن أولاً",
+        "Branchez d'abord le chargeur", "Conecte o carregador primeiro", "Сначала подключите зарядное устройство",
+        "Schließe zuerst das Ladegerät an", "先に充電器を接続してください"),
+    "Power source must be 'ac' or 'battery'": (
+        "Güç kaynağı 'ac' ya da 'battery' olmalı", "电源必须是 'ac' 或 'battery'", "पावर स्रोत 'ac' या 'battery' होना चाहिए",
+        "La fuente de alimentación debe ser 'ac' o 'battery'", "يجب أن يكون مصدر الطاقة 'ac' أو 'battery'",
+        "La source d'alimentation doit être 'ac' ou 'battery'", "A fonte de energia deve ser 'ac' ou 'battery'",
+        "Источник питания должен быть 'ac' или 'battery'", "Die Stromquelle muss 'ac' oder 'battery' sein",
+        "電源は 'ac' か 'battery' でなければなりません"),
     'The built-in eBPF GPU engine was removed. eBPF GPU switching now uses cardwire: install cardwire and pick it as the GPU backend.': (
         'Yerleşik eBPF GPU motoru kaldırıldı. eBPF GPU geçişi artık cardwire kullanıyor: cardwire kurun ve GPU arka ucu olarak seçin.',
         '内置 eBPF GPU 引擎已移除。eBPF GPU 切换现在使用 cardwire：请安装 cardwire 并将其选为 GPU 后端。',
@@ -486,16 +837,6 @@ _T = {
         "dGPU apagada, máxima autonomía", "بطاقة dGPU مطفأة، أطول عمر للبطارية", "dGPU éteint, autonomie maximale",
         "dGPU desligada, maior autonomia", "dGPU выключен, максимальное время работы", "dGPU aus, längste Akkulaufzeit",
         "dGPU オフ、バッテリー持続時間が最長"),
-    "1 process is using the dGPU": (
-        "1 süreç dGPU'yu kullanıyor", "1 个进程正在使用独显", "1 प्रोसेस dGPU इस्तेमाल कर रहा है",
-        "1 proceso está usando la dGPU", "عملية واحدة تستخدم dGPU", "1 processus utilise le dGPU",
-        "1 processo está usando a dGPU", "1 процесс использует dGPU", "1 Prozess nutzt die dGPU",
-        "1 個のプロセスが dGPU を使用中"),
-    "{n} processes are using the dGPU": (
-        "{n} süreç dGPU'yu kullanıyor", "{n} 个进程正在使用独显", "{n} प्रोसेस dGPU इस्तेमाल कर रहे हैं",
-        "{n} procesos están usando la dGPU", "{n} عمليات تستخدم dGPU", "{n} processus utilisent le dGPU",
-        "{n} processos estão usando a dGPU", "{n} процессов используют dGPU", "{n} Prozesse nutzen die dGPU",
-        "{n} 個のプロセスが dGPU を使用中"),
     "only system services hold the dGPU": (
         "dGPU'yu yalnızca sistem servisleri tutuyor", "仅系统服务占用独显", "dGPU केवल सिस्टम सेवाओं के पास है",
         "solo servicios del sistema retienen la dGPU", "خدمات النظام فقط تحتفظ بـ dGPU",
@@ -570,6 +911,180 @@ _T = {
     "Auto": ("Otomatik", "自动", "ऑटो", "Auto", "تلقائي", "Auto", "Automático", "Авто", "Auto", "自動"),
     "Panel overdrive": ("Panel overdrive", "面板 Overdrive", "पैनल ओवरड्राइव", "Overdrive del panel", "تسريع استجابة الشاشة",
                         "Overdrive de l'écran", "Overdrive do painel", "Овердрайв матрицы", "Panel-Overdrive", "パネルオーバードライブ"),
+    # Hardware switches, display brightness and key actions
+    "Boot sound": ("Açılış sesi", "开机音效", "बूट ध्वनि", "Sonido de arranque", "صوت الإقلاع",
+                   "Son de démarrage", "Som de inicialização", "Звук при включении", "Startton", "起動音"),
+    "On: the ASUS startup sound plays when the laptop powers on.": (
+        "Açıkken dizüstü açılırken ASUS açılış sesi çalar.",
+        "开启时，笔记本开机会播放 ASUS 启动音效。",
+        "चालू होने पर लैपटॉप चालू होते समय ASUS स्टार्टअप ध्वनि बजती है।",
+        "Activado: suena el sonido de inicio de ASUS al encender el portátil.",
+        "عند التشغيل: يُصدر الحاسوب المحمول صوت بدء تشغيل ASUS عند تشغيله.",
+        "Activé : le son de démarrage ASUS est joué à l'allumage du portable.",
+        "Ligado: o som de inicialização da ASUS toca ao ligar o notebook.",
+        "Вкл.: при включении ноутбука звучит сигнал запуска ASUS.",
+        "Ein: Beim Einschalten des Laptops ertönt der ASUS-Startton.",
+        "オン: ノートPCの電源を入れるとASUSの起動音が鳴ります。"),
+    "Invalid boot sound setting": (
+        "Geçersiz açılış sesi ayarı", "开机音效设置无效", "बूट ध्वनि की सेटिंग अमान्य है", "Ajuste de sonido de arranque no válido",
+        "إعداد صوت الإقلاع غير صالح", "Réglage du son de démarrage non valide", "Configuração do som de inicialização inválida",
+        "Недопустимая настройка звука при включении", "Ungültige Einstellung für den Startton", "起動音の設定が無効です"),
+    "The firmware did not accept the boot sound setting": (
+        "Bellenim açılış sesi ayarını kabul etmedi", "固件未接受开机音效设置", "फ़र्मवेयर ने बूट ध्वनि की सेटिंग स्वीकार नहीं की",
+        "El firmware no aceptó el ajuste de sonido de arranque", "لم تقبل البرامج الثابتة إعداد صوت الإقلاع",
+        "Le micrologiciel n'a pas accepté le réglage du son de démarrage",
+        "O firmware não aceitou a configuração do som de inicialização", "Прошивка не приняла настройку звука при включении",
+        "Die Firmware hat die Starttoneinstellung nicht übernommen", "ファームウェアが起動音の設定を受け付けませんでした"),
+    "Status LEDs": ("Durum ışıkları", "状态指示灯", "स्थिति LED", "LED de estado", "مصابيح الحالة",
+                    "Voyants d'état", "LEDs de status", "Индикаторы состояния", "Status-LEDs", "ステータスLED"),
+    "On: the small indicator lights on the laptop body are lit.": (
+        "Açıkken dizüstünün gövdesindeki küçük gösterge ışıkları yanar.",
+        "开启时，笔记本机身上的小指示灯会亮起。",
+        "चालू होने पर लैपटॉप की बॉडी पर लगी छोटी संकेतक लाइटें जलती हैं।",
+        "Activado: las pequeñas luces indicadoras del cuerpo del portátil están encendidas.",
+        "عند التشغيل: تضيء مصابيح المؤشرات الصغيرة على هيكل الحاسوب المحمول.",
+        "Activé : les petits voyants sur le boîtier du portable sont allumés.",
+        "Ligado: as pequenas luzes indicadoras no corpo do notebook ficam acesas.",
+        "Вкл.: маленькие индикаторы на корпусе ноутбука горят.",
+        "Ein: Die kleinen Anzeigeleuchten am Laptopgehäuse leuchten.",
+        "オン: ノートPC本体の小さなインジケーターランプが点灯します。"),
+    "Status LEDs are not available on this laptop": (
+        "Bu dizüstünde durum ışıkları yok", "此笔记本没有可用的状态指示灯", "इस लैपटॉप पर स्थिति LED उपलब्ध नहीं हैं",
+        "Los LED de estado no están disponibles en este portátil", "مصابيح الحالة غير متاحة في هذا الحاسوب المحمول",
+        "Les voyants d'état ne sont pas disponibles sur ce portable", "Os LEDs de status não estão disponíveis neste notebook",
+        "На этом ноутбуке индикаторы состояния недоступны", "Status-LEDs sind auf diesem Laptop nicht verfügbar",
+        "このノートPCではステータスLEDを利用できません"),
+    "The firmware did not change the status LEDs": (
+        "Bellenim durum ışıklarını değiştirmedi", "固件未更改状态指示灯", "फ़र्मवेयर ने स्थिति LED नहीं बदलीं",
+        "El firmware no cambió los LED de estado", "لم تغيّر البرامج الثابتة مصابيح الحالة",
+        "Le micrologiciel n'a pas modifié les voyants d'état", "O firmware não alterou os LEDs de status",
+        "Прошивка не изменила индикаторы состояния", "Die Firmware hat die Status-LEDs nicht geändert",
+        "ファームウェアがステータスLEDを変更しませんでした"),
+    "Invalid status LED setting": (
+        "Geçersiz durum ışığı ayarı", "状态指示灯设置无效", "स्थिति LED की सेटिंग अमान्य है", "Ajuste de LED de estado no válido",
+        "إعداد مصباح الحالة غير صالح", "Réglage des voyants d'état non valide", "Configuração de LED de status inválida",
+        "Недопустимая настройка индикаторов состояния", "Ungültige Status-LED-Einstellung", "ステータスLEDの設定が無効です"),
+    "Status LED control is not enabled": (
+        "Durum ışığı denetimi açık değil", "状态指示灯控制未启用", "स्थिति LED नियंत्रण चालू नहीं है",
+        "El control de los LED de estado no está activado", "التحكم في مصابيح الحالة غير مفعّل",
+        "Le contrôle des voyants d'état n'est pas activé", "O controle dos LEDs de status não está ativado",
+        "Управление индикаторами состояния не включено", "Die Steuerung der Status-LEDs ist nicht aktiviert",
+        "ステータスLEDの制御が有効になっていません"),
+    "Hardware switches": ("Donanım anahtarları", "硬件开关", "हार्डवेयर स्विच", "Interruptores de hardware", "مفاتيح العتاد",
+                          "Commutateurs matériels", "Chaves de hardware", "Аппаратные переключатели", "Hardware-Schalter",
+                          "ハードウェアスイッチ"),
+    "Camera": ("Kamera", "摄像头", "कैमरा", "Cámara", "الكاميرا", "Caméra", "Câmera", "Камера", "Kamera", "カメラ"),
+    "Touchpad": ("Dokunmatik yüzey", "触控板", "टचपैड", "Panel táctil", "لوحة اللمس", "Pavé tactile", "Touchpad", "Тачпад",
+                 "Touchpad", "タッチパッド"),
+    "Touchscreen": ("Dokunmatik ekran", "触摸屏", "टचस्क्रीन", "Pantalla táctil", "شاشة اللمس", "Écran tactile",
+                    "Tela sensível ao toque", "Сенсорный экран", "Touchscreen", "タッチスクリーン"),
+    "On: the camera works. Off: no app can use the built-in camera.": (
+        "Açıkken kamera çalışır. Kapalıyken yerleşik kamerayı hiçbir uygulama kullanamaz.",
+        "开启时摄像头可正常使用。关闭后任何应用都无法使用内置摄像头。",
+        "चालू होने पर कैमरा काम करता है। बंद होने पर कोई भी ऐप बिल्ट-इन कैमरा इस्तेमाल नहीं कर सकता।",
+        "Activado: la cámara funciona. Desactivado: ninguna aplicación puede usar la cámara integrada.",
+        "عند التشغيل: تعمل الكاميرا. عند الإيقاف: لا يمكن لأي تطبيق استخدام الكاميرا المدمجة.",
+        "Activé : la caméra fonctionne. Désactivé : aucune application ne peut utiliser la caméra intégrée.",
+        "Ligado: a câmera funciona. Desligado: nenhum app pode usar a câmera integrada.",
+        "Вкл.: камера работает. Выкл.: ни одно приложение не может использовать встроенную камеру.",
+        "Ein: Die Kamera funktioniert. Aus: Keine App kann die eingebaute Kamera verwenden.",
+        "オン: カメラが使えます。オフ: どのアプリも内蔵カメラを使えません。"),
+    "The touchpad and touchscreen switch back on after a restart": (
+        "Dokunmatik yüzey ve dokunmatik ekran yeniden başlatınca tekrar açılır", "重启后触控板和触摸屏会重新打开",
+        "रीस्टार्ट के बाद टचपैड और टचस्क्रीन फिर से चालू हो जाते हैं",
+        "El panel táctil y la pantalla táctil se vuelven a activar al reiniciar",
+        "تعود لوحة اللمس وشاشة اللمس للعمل بعد إعادة التشغيل",
+        "Le pavé tactile et l'écran tactile se réactivent après un redémarrage",
+        "O touchpad e a tela sensível ao toque voltam a ligar após reiniciar",
+        "Тачпад и сенсорный экран снова включаются после перезагрузки",
+        "Touchpad und Touchscreen schalten sich nach einem Neustart wieder ein",
+        "タッチパッドとタッチスクリーンは再起動後にオンに戻ります"),
+    "No camera found": ("Kamera bulunamadı", "未找到摄像头", "कोई कैमरा नहीं मिला", "No se encontró ninguna cámara",
+                        "لم يُعثر على كاميرا", "Aucune caméra trouvée", "Nenhuma câmera encontrada", "Камера не найдена",
+                        "Keine Kamera gefunden", "カメラが見つかりません"),
+    "No touchpad found": ("Dokunmatik yüzey bulunamadı", "未找到触控板", "कोई टचपैड नहीं मिला",
+                          "No se encontró ningún panel táctil", "لم يُعثر على لوحة لمس", "Aucun pavé tactile trouvé",
+                          "Nenhum touchpad encontrado", "Тачпад не найден", "Kein Touchpad gefunden", "タッチパッドが見つかりません"),
+    "No touchscreen found": ("Dokunmatik ekran bulunamadı", "未找到触摸屏", "कोई टचस्क्रीन नहीं मिली",
+                             "No se encontró ninguna pantalla táctil", "لم يُعثر على شاشة لمس", "Aucun écran tactile trouvé",
+                             "Nenhuma tela sensível ao toque encontrada", "Сенсорный экран не найден", "Kein Touchscreen gefunden",
+                             "タッチスクリーンが見つかりません"),
+    "Invalid device name": ("Geçersiz aygıt adı", "设备名称无效", "डिवाइस का नाम अमान्य है", "Nombre de dispositivo no válido",
+                            "اسم الجهاز غير صالح", "Nom de périphérique non valide", "Nome de dispositivo inválido",
+                            "Недопустимое имя устройства", "Ungültiger Gerätename", "デバイス名が無効です"),
+    "Invalid device setting": ("Geçersiz aygıt ayarı", "设备设置无效", "डिवाइस की सेटिंग अमान्य है",
+                               "Ajuste de dispositivo no válido", "إعداد الجهاز غير صالح", "Réglage de périphérique non valide",
+                               "Configuração de dispositivo inválida", "Недопустимая настройка устройства",
+                               "Ungültige Geräteeinstellung", "デバイスの設定が無効です"),
+    "Invalid brightness": ("Geçersiz parlaklık", "亮度无效", "ब्राइटनेस अमान्य है", "Brillo no válido", "سطوع غير صالح",
+                           "Luminosité non valide", "Brilho inválido", "Недопустимая яркость", "Ungültige Helligkeit",
+                           "明るさが無効です"),
+    "No display backlight found": (
+        "Ekran arka ışığı bulunamadı", "未找到屏幕背光", "डिस्प्ले बैकलाइट नहीं मिली",
+        "No se encontró la retroiluminación de la pantalla", "لم يُعثر على إضاءة خلفية للشاشة",
+        "Aucun rétroéclairage d'écran trouvé", "Nenhuma luz de fundo da tela encontrada", "Подсветка экрана не найдена",
+        "Keine Bildschirmhintergrundbeleuchtung gefunden", "画面のバックライトが見つかりません"),
+    "Aura key (Fn+F4)": ("Aura tuşu (Fn+F4)", "Aura 键 (Fn+F4)", "Aura कुंजी (Fn+F4)", "Tecla Aura (Fn+F4)",
+                         "مفتاح Aura (Fn+F4)", "Touche Aura (Fn+F4)", "Tecla Aura (Fn+F4)", "Клавиша Aura (Fn+F4)",
+                         "Aura-Taste (Fn+F4)", "Aura キー (Fn+F4)"),
+    "Mute microphone": ("Mikrofonu sessize al", "麦克风静音", "माइक्रोफ़ोन म्यूट करें", "Silenciar micrófono", "كتم الميكروفون",
+                        "Couper le micro", "Silenciar microfone", "Отключить микрофон", "Mikrofon stummschalten", "マイクをミュート"),
+    "Mute speakers": ("Hoparlörleri sessize al", "扬声器静音", "स्पीकर म्यूट करें", "Silenciar altavoces", "كتم مكبرات الصوت",
+                      "Couper les haut-parleurs", "Silenciar alto-falantes", "Отключить динамики", "Lautsprecher stummschalten",
+                      "スピーカーをミュート"),
+    "Toggle camera": ("Kamerayı aç/kapat", "开关摄像头", "कैमरा चालू/बंद करें", "Activar/desactivar cámara",
+                      "تشغيل/إيقاف الكاميرا", "Activer/désactiver la caméra", "Ligar/desligar câmera", "Вкл./выкл. камеру",
+                      "Kamera ein/aus", "カメラのオン/オフ"),
+    "Toggle touchpad": ("Dokunmatik yüzeyi aç/kapat", "开关触控板", "टचपैड चालू/बंद करें", "Activar/desactivar panel táctil",
+                        "تشغيل/إيقاف لوحة اللمس", "Activer/désactiver le pavé tactile", "Ligar/desligar touchpad",
+                        "Вкл./выкл. тачпад", "Touchpad ein/aus", "タッチパッドのオン/オフ"),
+    "Toggle panel overdrive": ("Panel overdrive'ı aç/kapat", "开关面板 Overdrive", "पैनल ओवरड्राइव चालू/बंद करें",
+                               "Activar/desactivar overdrive del panel", "تشغيل/إيقاف تسريع استجابة الشاشة",
+                               "Activer/désactiver l'overdrive de l'écran", "Ligar/desligar overdrive do painel",
+                               "Вкл./выкл. овердрайв матрицы", "Panel-Overdrive ein/aus", "パネルオーバードライブのオン/オフ"),
+    "Next refresh rate": ("Sonraki yenileme hızı", "下一个刷新率", "अगला रिफ़्रेश रेट", "Siguiente frecuencia de actualización",
+                          "معدل التحديث التالي", "Fréquence d'affichage suivante", "Próxima taxa de atualização",
+                          "Следующая частота обновления", "Nächste Bildwiederholrate", "次のリフレッシュレート"),
+    "Next keyboard brightness": ("Sonraki klavye parlaklığı", "下一级键盘亮度", "अगली कीबोर्ड ब्राइटनेस",
+                                 "Siguiente brillo del teclado", "سطوع لوحة المفاتيح التالي", "Luminosité suivante du clavier",
+                                 "Próximo brilho do teclado", "Следующая яркость клавиатуры", "Nächste Tastaturhelligkeit",
+                                 "次のキーボードの明るさ"),
+    "Next lighting effect": ("Sonraki ışık efekti", "下一个灯光效果", "अगला लाइटिंग इफ़ेक्ट", "Siguiente efecto de iluminación",
+                             "تأثير الإضاءة التالي", "Effet d'éclairage suivant", "Próximo efeito de iluminação",
+                             "Следующий эффект подсветки", "Nächster Lichteffekt", "次のライティング効果"),
+    "Microphone muted": ("Mikrofon sessiz", "麦克风已静音", "माइक्रोफ़ोन म्यूट है", "Micrófono silenciado", "تم كتم الميكروفون",
+                         "Micro coupé", "Microfone silenciado", "Микрофон выключен", "Mikrofon stummgeschaltet",
+                         "マイクをミュートしました"),
+    "Microphone on": ("Mikrofon açık", "麦克风已打开", "माइक्रोफ़ोन चालू", "Micrófono activado", "الميكروفون يعمل",
+                      "Micro activé", "Microfone ligado", "Микрофон включён", "Mikrofon an", "マイクオン"),
+    "Speakers muted": ("Hoparlörler sessiz", "扬声器已静音", "स्पीकर म्यूट हैं", "Altavoces silenciados", "تم كتم مكبرات الصوت",
+                       "Haut-parleurs coupés", "Alto-falantes silenciados", "Динамики выключены", "Lautsprecher stummgeschaltet",
+                       "スピーカーをミュートしました"),
+    "Speakers on": ("Hoparlörler açık", "扬声器已打开", "स्पीकर चालू", "Altavoces activados", "مكبرات الصوت تعمل",
+                    "Haut-parleurs activés", "Alto-falantes ligados", "Динамики включены", "Lautsprecher an", "スピーカーオン"),
+    "Camera on": ("Kamera açık", "摄像头已打开", "कैमरा चालू", "Cámara activada", "الكاميرا تعمل", "Caméra activée",
+                  "Câmera ligada", "Камера включена", "Kamera an", "カメラオン"),
+    "Camera off": ("Kamera kapalı", "摄像头已关闭", "कैमरा बंद", "Cámara desactivada", "الكاميرا متوقفة", "Caméra désactivée",
+                   "Câmera desligada", "Камера выключена", "Kamera aus", "カメラオフ"),
+    "Touchpad on": ("Dokunmatik yüzey açık", "触控板已打开", "टचपैड चालू", "Panel táctil activado", "لوحة اللمس تعمل",
+                    "Pavé tactile activé", "Touchpad ligado", "Тачпад включён", "Touchpad an", "タッチパッドオン"),
+    "Touchpad off": ("Dokunmatik yüzey kapalı", "触控板已关闭", "टचपैड बंद", "Panel táctil desactivado", "لوحة اللمس متوقفة",
+                     "Pavé tactile désactivé", "Touchpad desligado", "Тачпад выключен", "Touchpad aus", "タッチパッドオフ"),
+    "Overdrive on": ("Overdrive açık", "Overdrive 已打开", "ओवरड्राइव चालू", "Overdrive activado", "تسريع الاستجابة يعمل",
+                     "Overdrive activé", "Overdrive ligado", "Овердрайв включён", "Overdrive an", "オーバードライブオン"),
+    "Overdrive off": ("Overdrive kapalı", "Overdrive 已关闭", "ओवरड्राइव बंद", "Overdrive desactivado", "تسريع الاستجابة متوقف",
+                      "Overdrive désactivé", "Overdrive desligado", "Овердрайв выключен", "Overdrive aus", "オーバードライブオフ"),
+    "Refresh rate: {hz} Hz": (
+        "Yenileme hızı: {hz} Hz", "刷新率：{hz} Hz", "रिफ़्रेश रेट: {hz} Hz", "Frecuencia de actualización: {hz} Hz",
+        "معدل التحديث: {hz} هرتز", "Fréquence d'affichage : {hz} Hz", "Taxa de atualização: {hz} Hz",
+        "Частота обновления: {hz} Гц", "Bildwiederholrate: {hz} Hz", "リフレッシュレート：{hz} Hz"),
+    "Keyboard brightness: {level}": (
+        "Klavye parlaklığı: {level}", "键盘亮度：{level}", "कीबोर्ड ब्राइटनेस: {level}", "Brillo del teclado: {level}",
+        "سطوع لوحة المفاتيح: {level}", "Luminosité du clavier : {level}", "Brilho do teclado: {level}",
+        "Яркость клавиатуры: {level}", "Tastaturhelligkeit: {level}", "キーボードの明るさ：{level}"),
+    "Lighting: {effect}": ("Işık: {effect}", "灯光：{effect}", "लाइटिंग: {effect}", "Iluminación: {effect}", "الإضاءة: {effect}",
+                           "Éclairage : {effect}", "Iluminação: {effect}", "Подсветка: {effect}", "Beleuchtung: {effect}",
+                           "ライティング：{effect}"),
     "Keyboard": ("Klavye", "键盘", "कीबोर्ड", "Teclado", "لوحة المفاتيح", "Clavier", "Teclado", "Клавиатура", "Tastatur", "キーボード"),
     "Effect": ("Efekt", "效果", "इफ़ेक्ट", "Efecto", "التأثير", "Effet", "Efeito", "Эффект", "Effekt", "エフェクト"),
     "Static": ("Statik", "静态", "स्टैटिक", "Estático", "ثابت", "Statique", "Estático", "Статичный", "Statisch", "固定"),
@@ -604,10 +1119,6 @@ _T = {
     "Normal": ("Normal", "正常", "सामान्य", "Normal", "عادي", "Normale", "Normal", "Нормально", "Normal", "普通"),
     "Fast": ("Hızlı", "快", "तेज़", "Rápida", "سريع", "Rapide", "Rápida", "Быстро", "Schnell", "速い"),
     "Brightness": ("Parlaklık", "亮度", "ब्राइटनेस", "Brillo", "السطوع", "Luminosité", "Brilho", "Яркость", "Helligkeit", "明るさ"),
-    "Battery charge limit": (
-        "Pil şarj limiti", "电池充电上限", "बैटरी चार्ज लिमिट", "Límite de carga de la batería", "حد شحن البطارية",
-        "Limite de charge de la batterie", "Limite de carga da bateria", "Лимит заряда батареи", "Akku-Ladegrenze",
-        "バッテリー充電上限"),
     "Charge limit": ("Şarj limiti", "充电上限", "चार्ज लिमिट", "Límite de carga", "حد الشحن", "Limite de charge",
                      "Limite de carga", "Лимит заряда", "Ladegrenze", "充電上限"),
     "charging": ("şarj oluyor", "充电中", "चार्ज हो रही है", "cargando", "قيد الشحن", "en charge", "carregando", "заряжается",
@@ -859,9 +1370,53 @@ _T = {
         "L'archive de mise à jour ne contient pas install.sh", "O arquivo de atualização não contém install.sh",
         "В архиве обновления нет install.sh", "Das Update-Archiv enthält kein install.sh",
         "更新アーカイブに install.sh がありません"),
-    "Check for updates": ("Güncellemeleri denetle", "检查更新", "अपडेट जाँचें", "Buscar actualizaciones",
-                          "التحقق من التحديثات", "Rechercher des mises à jour", "Verificar atualizações",
-                          "Проверять обновления", "Nach Updates suchen", "アップデートを確認"),
+    "On: the laptop keeps running when you close the lid, even with the Boreas window closed.": (
+        "Açıkken kapak kapansa da dizüstü çalışmaya devam eder, Boreas penceresi kapalı olsa bile.", "开启后：合上盖子时笔记本继续运行，即使 Boreas 窗口已关闭。", "चालू होने पर: ढक्कन बंद करने पर भी लैपटॉप चलता रहता है, Boreas विंडो बंद हो तब भी।", "Activado: el portátil sigue funcionando al cerrar la tapa, incluso con la ventana de Boreas cerrada.", "عند التشغيل: يواصل الحاسوب المحمول العمل عند إغلاق الغطاء، حتى لو كانت نافذة Boreas مغلقة.", "Activé : l'ordinateur portable continue de fonctionner quand vous fermez le capot, même si la fenêtre Boreas est fermée.", "Ativado: o laptop continua funcionando ao fechar a tampa, mesmo com a janela do Boreas fechada.", "Включено: ноутбук продолжает работать при закрытой крышке, даже если окно Boreas закрыто.", "An: Der Laptop läuft weiter, wenn du den Deckel schließt, auch bei geschlossenem Boreas-Fenster.", "オン: Boreas のウィンドウを閉じていても、ふたを閉じたときにノートPCは動作を続けます。"),
+    "On: media keys work without Fn. Off: F1-F12 work without Fn. Fn+Esc changes it too.": (
+        "Açıkken medya tuşları Fn olmadan çalışır. Kapalıyken F1-F12 Fn olmadan çalışır. Fn+Esc de bunu değiştirir.", "开启后：媒体键无需按 Fn 即可使用。关闭后：F1-F12 无需按 Fn 即可使用。Fn+Esc 也可切换。", "चालू होने पर: मीडिया कुंजियाँ Fn के बिना काम करती हैं। बंद होने पर: F1-F12 Fn के बिना काम करते हैं। Fn+Esc भी इसे बदलता है।", "Activado: las teclas multimedia funcionan sin Fn. Desactivado: F1-F12 funcionan sin Fn. Fn+Esc también lo cambia.", "عند التشغيل: تعمل مفاتيح الوسائط بدون Fn. عند الإيقاف: تعمل F1-F12 بدون Fn. كما يغيّر Fn+Esc ذلك.", "Activé : les touches multimédia fonctionnent sans Fn. Désactivé : F1-F12 fonctionnent sans Fn. Fn+Esc change aussi ce réglage.", "Ativado: as teclas de mídia funcionam sem Fn. Desativado: F1-F12 funcionam sem Fn. Fn+Esc também altera isso.", "Включено: мультимедийные клавиши работают без Fn. Выключено: F1-F12 работают без Fn. Fn+Esc тоже меняет это.", "An: Die Medientasten funktionieren ohne Fn. Aus: F1-F12 funktionieren ohne Fn. Fn+Esc ändert das ebenfalls.", "オン: メディアキーが Fn なしで使えます。オフ: F1-F12 が Fn なしで使えます。Fn+Esc でも切り替えられます。"),
+    "On: apps get a new microphone called Boreas Microphone, your microphone with the effects you chose.": (
+        "Açıkken uygulamalarda Boreas Microphone adlı yeni bir mikrofon çıkar: senin mikrofonun, seçtiğin efektlerle.", "开启后：应用中会出现名为 Boreas Microphone 的新麦克风，即带有你所选效果的麦克风。", "चालू होने पर: ऐप्स को Boreas Microphone नाम का नया माइक्रोफ़ोन मिलता है, यानी आपका माइक्रोफ़ोन, आपके चुने इफ़ेक्ट के साथ।", "Activado: las aplicaciones ven un micrófono nuevo llamado Boreas Microphone, tu micrófono con los efectos que elegiste.", "عند التشغيل: يظهر للتطبيقات ميكروفون جديد باسم Boreas Microphone، وهو ميكروفونك مع التأثيرات التي اخترتها.", "Activé : les applications voient un nouveau microphone appelé Boreas Microphone, votre microphone avec les effets choisis.", "Ativado: os aplicativos veem um novo microfone chamado Boreas Microphone, o seu microfone com os efeitos que você escolheu.", "Включено: в приложениях появится новый микрофон Boreas Microphone: ваш микрофон с выбранными эффектами.", "An: Apps erhalten ein neues Mikrofon namens Boreas Microphone, dein Mikrofon mit den gewählten Effekten.", "オン: アプリに Boreas Microphone という新しいマイクが現れます。選んだエフェクトが適用されたあなたのマイクです。"),
+    "Start the microphone at login": (
+        "Mikrofonu oturum açılışında başlat", "登录时启动麦克风", "लॉगिन पर माइक्रोफ़ोन शुरू करें", "Iniciar el micrófono al iniciar sesión", "تشغيل الميكروفون عند تسجيل الدخول", "Démarrer le microphone à l'ouverture de session", "Iniciar o microfone ao entrar na sessão", "Запускать микрофон при входе в систему", "Mikrofon bei der Anmeldung starten", "ログイン時にマイクを開始"),
+    "On: the virtual microphone starts when you log in, even if Boreas is not open. Works only while the switch at the top is on.": (
+        "Açıkken sanal mikrofon oturum açınca başlar, Boreas açık olmasa da. Yalnız üstteki anahtar açıkken geçerli.", "开启后：登录时虚拟麦克风自动启动，即使 Boreas 未打开。仅在顶部开关打开时有效。", "चालू होने पर: लॉगिन करते ही वर्चुअल माइक्रोफ़ोन शुरू हो जाता है, Boreas खुला न हो तब भी। केवल ऊपर का स्विच चालू होने पर काम करता है।", "Activado: el micrófono virtual se inicia al iniciar sesión, aunque Boreas no esté abierto. Solo funciona mientras el interruptor de arriba esté activado.", "عند التشغيل: يبدأ الميكروفون الافتراضي عند تسجيل الدخول، حتى لو لم يكن Boreas مفتوحًا. يعمل فقط عندما يكون المفتاح في الأعلى مفعّلًا.", "Activé : le microphone virtuel démarre à l'ouverture de session, même si Boreas n'est pas ouvert. Ne fonctionne que si l'interrupteur du haut est activé.", "Ativado: o microfone virtual inicia quando você entra na sessão, mesmo que o Boreas não esteja aberto. Só funciona enquanto o interruptor no topo estiver ligado.", "Включено: виртуальный микрофон запускается при входе в систему, даже если Boreas не открыт. Работает, только пока включён верхний переключатель.", "An: Das virtuelle Mikrofon startet bei der Anmeldung, auch wenn Boreas nicht geöffnet ist. Gilt nur, solange der Schalter oben an ist.", "オン: Boreas を開いていなくても、ログイン時に仮想マイクが開始します。上のスイッチがオンの間のみ有効です。"),
+    "On: the on-screen keyboard does not take the focus, so keys go to the app you are typing in.": (
+        "Açıkken ekran klavyesi odağı almaz, tuşlar yazdığın uygulamaya gider.", "开启后：屏幕键盘不抢占焦点，按键会发送到你正在输入的应用。", "चालू होने पर: ऑन-स्क्रीन कीबोर्ड फ़ोकस नहीं लेता, इसलिए कुंजियाँ उसी ऐप में जाती हैं जिसमें आप टाइप कर रहे हैं।", "Activado: el teclado en pantalla no toma el foco, así que las teclas van a la aplicación en la que escribes.", "عند التشغيل: لا تأخذ لوحة المفاتيح على الشاشة التركيز، فتذهب المفاتيح إلى التطبيق الذي تكتب فيه.", "Activé : le clavier à l'écran ne prend pas le focus, les touches vont donc à l'application dans laquelle vous écrivez.", "Ativado: o teclado na tela não toma o foco, então as teclas vão para o aplicativo em que você está digitando.", "Включено: экранная клавиатура не забирает фокус, и нажатия идут в приложение, в котором вы печатаете.", "An: Die Bildschirmtastatur nimmt den Fokus nicht, die Tasten gehen also an die App, in der du tippst.", "オン: スクリーンキーボードはフォーカスを奪わないので、キー入力は入力中のアプリに届きます。"),
+    "On: you can move through Boreas windows with a gamepad. X or Y opens the on-screen keyboard.": (
+        "Açıkken Boreas pencerelerinde oyun koluyla gezinebilirsin. X ya da Y ekran klavyesini açar.", "开启后：可以用手柄在 Boreas 窗口间导航。按 X 或 Y 打开屏幕键盘。", "चालू होने पर: आप गेमपैड से Boreas की विंडो में घूम सकते हैं। X या Y ऑन-स्क्रीन कीबोर्ड खोलता है।", "Activado: puedes moverte por las ventanas de Boreas con un mando. X o Y abre el teclado en pantalla.", "عند التشغيل: يمكنك التنقل بين نوافذ Boreas بذراع الألعاب. يفتح X أو Y لوحة المفاتيح على الشاشة.", "Activé : vous pouvez naviguer dans les fenêtres de Boreas avec une manette. X ou Y ouvre le clavier à l'écran.", "Ativado: você pode navegar pelas janelas do Boreas com um controle. X ou Y abre o teclado na tela.", "Включено: по окнам Boreas можно перемещаться геймпадом. X или Y открывает экранную клавиатуру.", "An: Du kannst mit einem Gamepad durch die Boreas-Fenster navigieren. X oder Y öffnet die Bildschirmtastatur.", "オン: ゲームパッドで Boreas のウィンドウ間を移動できます。X または Y でスクリーンキーボードを開きます。"),
+    "On: you set how fast the fans speed up and slow down with the sliders below. Off: the laptop's own setting is used. Takes effect at once, in every mode.": (
+        "Açıkken fanların ne kadar çabuk hızlanıp yavaşladığını alttaki sürgülerle sen ayarlarsın. Kapalıyken dizüstünün kendi ayarı kullanılır. Hemen etkili olur, bütün modlarda geçerli.", "开启后：用下方滑块设置风扇加速和减速的快慢。关闭后：使用笔记本自带的设置。立即生效，适用于所有模式。", "चालू होने पर: पंखे कितनी तेज़ी से तेज़ और धीमे हों, यह आप नीचे के स्लाइडर से तय करते हैं। बंद होने पर: लैपटॉप की अपनी सेटिंग इस्तेमाल होती है। तुरंत लागू होता है, हर मोड में।", "Activado: con los controles deslizantes de abajo ajustas la rapidez con que los ventiladores aceleran y desaceleran. Desactivado: se usa el ajuste del propio portátil. Se aplica al instante, en todos los modos.", "عند التشغيل: تحدد بالمنزلقات أدناه مدى سرعة تسارع المراوح وتباطئها. عند الإيقاف: يُستخدم إعداد الحاسوب نفسه. يسري فورًا في جميع الأوضاع.", "Activé : les curseurs ci-dessous règlent la rapidité d'accélération et de ralentissement des ventilateurs. Désactivé : le réglage propre à l'ordinateur est utilisé. Effet immédiat, dans tous les modes.", "Ativado: com os controles deslizantes abaixo você define a rapidez com que as ventoinhas aceleram e desaceleram. Desativado: usa-se a configuração do próprio laptop. Vale na hora, em todos os modos.", "Включено: ползунками ниже вы задаёте, как быстро вентиляторы разгоняются и замедляются. Выключено: используется настройка самого ноутбука. Действует сразу, во всех режимах.", "An: Mit den Reglern unten stellst du ein, wie schnell die Lüfter hoch- und runterdrehen. Aus: Die Einstellung des Laptops selbst wird verwendet. Wirkt sofort, in jedem Modus.", "オン: ファンの加速と減速の速さを下のスライダーで設定します。オフ: ノートPC自身の設定を使います。すぐに反映され、すべてのモードで有効です。"),
+    "On: the limits below are used in this mode. Off: the laptop's own limits are used. The GPU temperature target is used either way.": (
+        "Açıkken alttaki limitler bu modda kullanılır. Kapalıyken dizüstünün kendi limitleri kullanılır. GPU sıcaklık hedefi iki durumda da kullanılır.", "开启后：此模式使用下方的限制。关闭后：使用笔记本自带的限制。无论开关与否，都会使用 GPU 温度目标。", "चालू होने पर: इस मोड में नीचे की सीमाएँ इस्तेमाल होती हैं। बंद होने पर: लैपटॉप की अपनी सीमाएँ इस्तेमाल होती हैं। GPU तापमान लक्ष्य दोनों स्थितियों में इस्तेमाल होता है।", "Activado: en este modo se usan los límites de abajo. Desactivado: se usan los límites del propio portátil. El objetivo de temperatura de la GPU se usa en ambos casos.", "عند التشغيل: تُستخدم الحدود أدناه في هذا الوضع. عند الإيقاف: تُستخدم حدود الحاسوب نفسه. يُستخدم هدف حرارة GPU في الحالتين.", "Activé : les limites ci-dessous sont utilisées dans ce mode. Désactivé : les limites propres à l'ordinateur sont utilisées. La température cible du GPU est utilisée dans les deux cas.", "Ativado: os limites abaixo são usados neste modo. Desativado: usam-se os limites do próprio laptop. A meta de temperatura da GPU é usada nos dois casos.", "Включено: в этом режиме используются лимиты ниже. Выключено: используются лимиты самого ноутбука. Целевая температура GPU используется в обоих случаях.", "An: Die Limits unten gelten in diesem Modus. Aus: Die Limits des Laptops selbst gelten. Das GPU-Temperaturziel gilt in beiden Fällen.", "オン: このモードでは下の制限値を使います。オフ: ノートPC自身の制限値を使います。GPU の温度目標はどちらでも使われます。"),
+    "On: pixels change color faster, so moving images blur less. With Refresh rate on Auto, it turns on when plugged in and off on battery.": (
+        "Açıkken pikseller daha hızlı renk değiştirir, hareketli görüntüde bulanıklık azalır. Yenileme hızı Otomatik'teyse prizde açılır, pilde kapanır.", "开启后：像素变色更快，运动画面的拖影更少。刷新率为“自动”时，插电时开启，用电池时关闭。", "चालू होने पर: पिक्सल तेज़ी से रंग बदलते हैं, इसलिए चलती छवियों में धुंधलापन कम होता है। रिफ़्रेश रेट “ऑटो” पर हो तो प्लग लगाने पर चालू और बैटरी पर बंद होता है।", "Activado: los píxeles cambian de color más rápido, así que las imágenes en movimiento se ven menos borrosas. Con la frecuencia de actualización en Auto, se activa al enchufar y se desactiva con batería.", "عند التشغيل: تغيّر البكسلات لونها أسرع، فيقل التمويه في الصور المتحركة. مع ضبط معدل التحديث على تلقائي، يعمل عند التوصيل بالكهرباء ويتوقف على البطارية.", "Activé : les pixels changent de couleur plus vite, ce qui réduit le flou des images en mouvement. Avec la fréquence de rafraîchissement sur Auto, il s'active sur secteur et se désactive sur batterie.", "Ativado: os pixels mudam de cor mais rápido, então imagens em movimento ficam menos borradas. Com a taxa de atualização em Auto, liga na tomada e desliga na bateria.", "Включено: пиксели быстрее меняют цвет, поэтому движущееся изображение размывается меньше. Если частота обновления на Авто, включается при питании от сети и выключается от батареи.", "An: Pixel wechseln schneller die Farbe, bewegte Bilder verschwimmen weniger. Bei Bildwiederholrate auf Auto schaltet es sich am Netz ein und im Akkubetrieb aus.", "オン: ピクセルの色の変化が速くなり、動く映像のぼやけが減ります。リフレッシュレートが自動のときは、電源接続中にオン、バッテリー駆動中にオフになります。"),
+    "Check for updates automatically": (
+        "Güncellemeleri otomatik denetle", "自动检查更新", "अपडेट अपने-आप जाँचें", "Buscar actualizaciones automáticamente", "التحقق من التحديثات تلقائيًا", "Rechercher les mises à jour automatiquement", "Verificar atualizações automaticamente", "Проверять обновления автоматически", "Automatisch nach Updates suchen", "アップデートを自動で確認"),
+    '1 app is using the dGPU': ("1 uygulama dGPU'yu kullanıyor", '1 个应用正在使用独显', '1 ऐप dGPU इस्तेमाल कर रहा है', '1 aplicación está usando la dGPU', 'تطبيق واحد يستخدم dGPU', '1 application utilise le dGPU', '1 aplicativo está usando a dGPU', '1 приложение использует dGPU', '1 App nutzt die dGPU', '1 個のアプリが dGPU を使用中'),
+    '{n} apps are using the dGPU': ("{n} uygulama dGPU'yu kullanıyor", '{n} 个应用正在使用独显', '{n} ऐप dGPU इस्तेमाल कर रहे हैं', '{n} aplicaciones están usando la dGPU', 'تطبيقات تستخدم dGPU: {n}', '{n} applications utilisent le dGPU', '{n} aplicativos estão usando a dGPU', 'Приложений, использующих dGPU: {n}', '{n} Apps nutzen die dGPU', '{n} 個のアプリが dGPU を使用中'),
+    'Show what blocks Eco': ("Eco'yu engelleyenleri göster", '查看阻止 Eco 的程序', 'Eco को रोकने वाले दिखाएँ', 'Ver qué bloquea Eco', 'عرض ما يمنع Eco', 'Voir ce qui bloque Eco', 'Ver o que bloqueia o Eco', 'Что мешает режиму Eco', 'Zeigen, was Eco blockiert', 'Eco を妨げているものを表示'),
+    'Show what blocks Optimized': ("Optimized'ı engelleyenleri göster", '查看阻止优化模式的程序', 'ऑप्टिमाइज़्ड को रोकने वाले दिखाएँ', 'Ver qué bloquea Optimizado', 'عرض ما يمنع وضع مُحسّن', 'Voir ce qui bloque Optimisé', 'Ver o que bloqueia o Otimizado', 'Что мешает режиму Оптимум', 'Zeigen, was Optimiert blockiert', '最適化を妨げているものを表示'),
+    'Cannot be changed while a game is running': ('Oyun açıkken değiştirilemez', '游戏运行时无法更改', 'गेम चलते समय बदला नहीं जा सकता', 'No se puede cambiar mientras un juego está abierto', 'لا يمكن تغييره أثناء تشغيل لعبة', "Impossible à modifier pendant qu'un jeu tourne", 'Não pode ser alterado com um jogo aberto', 'Нельзя изменить, пока запущена игра', 'Kann nicht geändert werden, solange ein Spiel läuft', 'ゲームの実行中は変更できません'),
+    "Battery charge limit": (
+        "Pil şarj limiti", "电池充电上限", "बैटरी चार्ज लिमिट", "Límite de carga de la batería", "حد شحن البطارية",
+        "Limite de charge de la batterie", "Limite de carga da bateria", "Лимит заряда батареи", "Akku-Ladegrenze",
+        "バッテリー充電上限"),
+    'ASUS profile': ('ASUS profili', 'ASUS 配置', 'ASUS प्रोफ़ाइल', 'Perfil de ASUS', 'ملف ASUS', 'Profil ASUS', 'Perfil da ASUS', 'Профиль ASUS', 'ASUS-Profil', 'ASUS プロファイル'),
+    "Energy preference": (
+        "Enerji tercihi", "能耗偏好", "ऊर्जा प्राथमिकता", "Preferencia energética", "تفضيل الطاقة",
+        "Préférence énergétique", "Preferência de energia", "Энергетическое предпочтение", "Energiepräferenz",
+        "エネルギー設定"),
+    'Follow CPU Boost': ("CPU Boost'a göre", '跟随 CPU Boost', 'CPU Boost के अनुसार', 'Según CPU Boost', 'حسب CPU Boost', 'Selon CPU Boost', 'Conforme o CPU Boost', 'По CPU Boost', 'Nach CPU Boost', 'CPU Boost に従う'),
+    'Fastest': ('En hızlı', '最快', 'सबसे तेज़', 'Lo más rápido', 'الأسرع', 'Le plus rapide', 'Mais rápido', 'Максимальная скорость', 'Am schnellsten', '最速'),
+    'Leaning to speed': ('Hıza yakın', '偏向速度', 'गति की ओर', 'Tirando a velocidad', 'أقرب إلى السرعة', 'Plutôt vitesse', 'Mais para velocidade', 'Ближе к скорости', 'Eher Tempo', '速度寄り'),
+    'Leaning to battery': ('Pile yakın', '偏向续航', 'बैटरी की ओर', 'Tirando a batería', 'أقرب إلى البطارية', 'Plutôt batterie', 'Mais para bateria', 'Ближе к батарее', 'Eher Akku', 'バッテリー寄り'),
+    'Least battery': ('En az pil harcar', '最省电', 'सबसे कम बैटरी', 'Gasta menos batería', 'الأقل استهلاكًا للبطارية', 'Le moins de batterie', 'Gasta menos bateria', 'Минимальный расход батареи', 'Geringster Akkuverbrauch', 'バッテリー消費最小'),
+    'Automatic ({profile})': ('Otomatik ({profile})', '自动（{profile}）', 'स्वचालित ({profile})', 'Automático ({profile})', 'تلقائي ({profile})', 'Automatique ({profile})', 'Automático ({profile})', 'Автоматически ({profile})', 'Automatisch ({profile})', '自動（{profile}）'),
+    'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': ("Bu mod açılınca ASUS'un hangi hazır ayarı (Sessiz, Dengeli, Performans) kullanılsın. Fanların ve güç sınırlarının başlangıç değerleri buradan gelir, senin ayarların bunların üstüne yazılır. Çoğu zaman Otomatik kalmalı.", '此模式从哪个 ASUS 预设（安静、平衡、性能）开始。风扇和功率的初始设置来自该预设，你的设置会覆盖在其上。通常保持“自动”。', 'यह मोड ASUS के किस प्रीसेट (साइलेंट, बैलेंस्ड, परफ़ॉर्मेंस) से शुरू हो। फ़ैन और पावर की शुरुआती सेटिंग उसी से आती हैं, और आपकी सेटिंग उनके ऊपर लिखी जाती हैं। आम तौर पर इसे स्वचालित पर रहने दें।', 'Con qué ajuste de ASUS (Silencioso, Equilibrado, Rendimiento) empieza este modo. De él salen los ajustes iniciales de ventiladores y potencia, y los tuyos se escriben encima. Normalmente déjalo en Automático.', 'إعداد ASUS المسبق (هادئ، متوازن، أداء) الذي يبدأ منه هذا الوضع. تأتي منه إعدادات المراوح والطاقة الأولية، ثم تُكتب إعداداتك فوقها. اتركه عادةً على «تلقائي».', "Le préréglage ASUS (Silencieux, Équilibré, Performance) dont part ce mode. Les réglages de départ des ventilateurs et de la puissance en viennent, et les vôtres s'écrivent par-dessus. Laissez-le en général sur Automatique.", 'De qual predefinição da ASUS (Silencioso, Equilibrado, Desempenho) este modo parte. As configurações iniciais de ventoinhas e potência vêm dela, e as suas são gravadas por cima. Normalmente deixe em Automático.', 'С какого пресета ASUS (Тихий, Сбалансированный, Производительность) начинается этот режим. Из него берутся начальные настройки вентиляторов и мощности, а ваши записываются поверх. Обычно оставьте «Автоматически».', 'Von welcher ASUS-Voreinstellung (Leise, Ausgewogen, Leistung) dieser Modus ausgeht. Die Ausgangswerte für Lüfter und Leistung kommen daher, deine Einstellungen werden darüber geschrieben. Meist auf Automatisch lassen.', 'このモードがどの ASUS プリセット（静音、バランス、パフォーマンス）から始まるか。ファンと電力の初期設定はここから来て、あなたの設定がその上に書き込まれます。通常は「自動」のままにします。'),
+    'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': ("İşlemci yük gelince ne kadar çabuk hızlansın. Hıza yakın seçenekler daha akıcı ama daha sıcak; pile yakın olanlar daha serin ve pili daha uzun götürür. CPU Boost'a göre: CPU Boost satırındaki seçime uyar; Maks en hızlıdır, Verimli ve Kapalı en az pil harcar.", '负载来临时处理器加速的快慢。偏向速度的选项更流畅但更热；偏向续航的选项更凉、续航更久。跟随 CPU Boost：按 CPU Boost 的选择；最大最快，高效和禁用最省电。', 'लोड आने पर प्रोसेसर कितनी जल्दी तेज़ हो। गति वाले विकल्प ज़्यादा स्मूद पर ज़्यादा गर्म होते हैं; बैटरी वाले विकल्प ठंडे रहते हैं और बैटरी ज़्यादा चलती है। CPU Boost के अनुसार: CPU Boost के चुनाव को मानता है; अधिकतम सबसे तेज़ है, कुशल और अक्षम सबसे कम बैटरी लेते हैं।', 'Lo rápido que acelera el procesador ante la carga. Las opciones de velocidad van más fluidas pero calientan más; las de batería van más frescas y duran más. Según CPU Boost: sigue la opción de CPU Boost; Máx es la más rápida, Eficiente y Desactivado gastan menos batería.', 'مدى سرعة تسارع المعالج عند الحمل. خيارات السرعة أكثر سلاسة لكنها أسخن؛ وخيارات البطارية أبرد وتدوم أطول. حسب CPU Boost: يتبع اختيار CPU Boost؛ الأقصى هو الأسرع، وكفؤ ومعطّل الأقل استهلاكًا للبطارية.', 'La vitesse à laquelle le processeur accélère sous charge. Les options vitesse sont plus réactives mais chauffent plus ; les options batterie restent plus fraîches et durent plus longtemps. Selon CPU Boost : suit le choix de CPU Boost ; Max est le plus rapide, Efficace et Désactivé consomment le moins de batterie.', 'Com que rapidez o processador acelera sob carga. As opções de velocidade são mais fluidas mas aquecem mais; as de bateria ficam mais frias e duram mais. Conforme o CPU Boost: segue a escolha do CPU Boost; Máx é a mais rápida, Eficiente e Desativado gastam menos bateria.', 'Как быстро процессор разгоняется под нагрузкой. Варианты ближе к скорости отзывчивее, но горячее; варианты ближе к батарее холоднее и дольше работают. По CPU Boost: следует выбору CPU Boost; Макс самый быстрый, Эффективный и Отключено тратят меньше всего батареи.', 'Wie schnell der Prozessor unter Last hochtaktet. Die Tempo-Optionen reagieren flüssiger, werden aber wärmer; die Akku-Optionen bleiben kühler und halten länger. Nach CPU Boost: folgt der Wahl bei CPU Boost; Max ist am schnellsten, Effizient und Deaktiviert verbrauchen am wenigsten Akku.', '負荷がかかったときにプロセッサがどれだけ素早く速くなるか。速度寄りは滑らかですが熱くなり、バッテリー寄りは涼しく長持ちします。CPU Boost に従う：CPU Boost の選択に従います。最大が最速、効率優先と無効が最もバッテリーを使いません。'),
+    "In effect now: {what}": ("Şu an geçerli: {what}", "当前生效：{what}", "अभी लागू: {what}", "Vigente ahora: {what}",
+                              "المطبّق الآن: {what}", "En vigueur : {what}", "Em vigor agora: {what}",
+                              "Сейчас действует: {what}", "Gerade aktiv: {what}", "現在の適用: {what}"),
     # ---- fanlar ve güç ----
     "Add mode": ("Mod ekle", "添加模式", "मोड जोड़ें", "Añadir modo", "إضافة وضع", "Ajouter un mode", "Adicionar modo",
                  "Добавить режим", "Modus hinzufügen", "モードを追加"),
@@ -1050,6 +1605,12 @@ _T = {
         "ryzenadj тоже записывает лимит CPU (pid {pids}): они перезаписывают друг друга. Отключите ryzenadj.service.",
         "ryzenadj schreibt ebenfalls das CPU-Limit (pid {pids}): beide überschreiben sich gegenseitig. Deaktivieren Sie ryzenadj.service.",
         "ryzenadj も CPU 制限を書き込んでいます (pid {pids})。互いに上書きします。ryzenadj.service を無効にしてください。"),
+    "Could not write fan hysteresis: {error}": (
+        "Fan histerezisi yazılamadı: {error}", "无法写入风扇响应：{error}", "फ़ैन रिस्पॉन्स नहीं लिखा जा सका: {error}",
+        "No se pudo escribir la respuesta del ventilador: {error}", "تعذّرت كتابة استجابة المروحة: {error}",
+        "Impossible d'écrire la réactivité du ventilateur : {error}", "Não foi possível gravar a resposta da ventoinha: {error}",
+        "Не удалось записать отклик вентилятора: {error}", "Lüfterreaktion konnte nicht geschrieben werden: {error}",
+        "ファンの応答を書き込めませんでした: {error}"),
     "Could not write the {fan} fan curve: {error}": (
         "{fan} fan eğrisi yazılamadı: {error}", "无法写入 {fan} 风扇曲线：{error}", "{fan} फ़ैन कर्व नहीं लिखा जा सका: {error}",
         "No se pudo escribir la curva del ventilador {fan}: {error}", "تعذّرت كتابة منحنى المروحة {fan}: {error}",
@@ -1357,6 +1918,36 @@ _T = {
         "Ce clavier ne prend pas en charge les couleurs par touche", "Este teclado não suporta cores por tecla",
         "Эта клавиатура не поддерживает отдельные цвета клавиш", "Diese Tastatur unterstützt keine Farben pro Taste",
         "このキーボードはキーごとの色設定に対応していません"),
+    "Screen colors": (
+        "Ekran renkleri", "屏幕颜色", "स्क्रीन के रंग", "Colores de la pantalla", "ألوان الشاشة",
+        "Couleurs de l'écran", "Cores da tela", "Цвета экрана", "Bildschirmfarben", "画面の色"),
+    "Screen colors work while Boreas runs in the tray": (
+        "Ekran renkleri Boreas tepside çalışırken geçerlidir",
+        "屏幕颜色仅在 Boreas 于托盘中运行时生效",
+        "स्क्रीन के रंग तभी काम करते हैं जब Boreas ट्रे में चल रहा हो",
+        "Los colores de la pantalla funcionan mientras Boreas está en la bandeja",
+        "تعمل ألوان الشاشة ما دام Boreas يعمل في شريط النظام",
+        "Les couleurs de l'écran fonctionnent tant que Boreas tourne dans la zone de notification",
+        "As cores da tela funcionam enquanto o Boreas está na bandeja",
+        "Цвета экрана работают, пока Boreas запущен в трее",
+        "Bildschirmfarben funktionieren, solange Boreas im Infobereich läuft",
+        "画面の色は Boreas がトレイで動作している間だけ有効です"),
+    "Allow screen sharing when the desktop asks": (
+        "Masaüstü sorunca ekran paylaşımına izin verin",
+        "桌面询问时，请允许屏幕共享",
+        "डेस्कटॉप पूछे तो स्क्रीन शेयर करने की अनुमति दें",
+        "Permite compartir la pantalla cuando el escritorio lo pida",
+        "اسمح بمشاركة الشاشة عندما يطلب سطح المكتب ذلك",
+        "Autorisez le partage d'écran quand le bureau le demande",
+        "Permita o compartilhamento de tela quando a área de trabalho pedir",
+        "Разрешите доступ к экрану, когда рабочий стол спросит",
+        "Erlauben Sie die Bildschirmfreigabe, wenn der Desktop fragt",
+        "デスクトップに尋ねられたら画面共有を許可してください"),
+    "Screen capture is not available": (
+        "Ekran görüntüsü alınamıyor", "无法捕获屏幕", "स्क्रीन कैप्चर उपलब्ध नहीं है",
+        "La captura de pantalla no está disponible", "التقاط الشاشة غير متاح",
+        "La capture d'écran n'est pas disponible", "A captura de tela não está disponível",
+        "Захват экрана недоступен", "Bildschirmaufnahme ist nicht verfügbar", "画面をキャプチャできません"),
     "invalid key colors": (
         "Tuş renkleri geçersiz", "按键颜色无效", "कुंजियों के रंग अमान्य हैं", "Colores de teclas no válidos",
         "ألوان المفاتيح غير صالحة", "Couleurs des touches invalides", "Cores de teclas inválidas",
@@ -1387,7 +1978,1031 @@ _T = {
     "dGPU in use: {users}": ("dGPU kullanımda: {users}", "独显正在使用：{users}", "dGPU उपयोग में: {users}", "dGPU en uso: {users}",
                              "dGPU قيد الاستخدام: {users}", "dGPU utilisé : {users}", "dGPU em uso: {users}", "dGPU занят: {users}",
                              "dGPU in Benutzung: {users}", "dGPU 使用中: {users}"),
+    # Settings window
+    "Settings": (
+        "Ayarlar", "设置", "सेटिंग्स", "Ajustes", "الإعدادات", "Paramètres", "Configurações", "Настройки", "Einstellungen", "設定"),
+    "What happens when": (
+        "Ne zaman ne olsun", "何时执行什么", "कब क्या हो", "Qué pasa y cuándo", "ماذا يحدث ومتى", "Quoi et quand", "O que acontece e quando", "Что и когда", "Was wann passiert", "いつ何をするか"),
+    "Plugged in": (
+        "Prizde", "接通电源", "चार्जर पर", "Con cargador", "على الشاحن", "Sur secteur", "Na tomada", "От сети", "Am Netz", "電源接続時"),
+    "In game": (
+        "Oyunda", "游戏中", "गेम में", "En juego", "في اللعبة", "En jeu", "No jogo", "В игре", "Im Spiel", "ゲーム中"),
+    "Graphics card": (
+        "Ekran kartı", "显卡", "ग्राफ़िक्स कार्ड", "Tarjeta gráfica", "بطاقة الرسومات", "Carte graphique", "Placa de vídeo", "Видеокарта", "Grafikkarte", "グラフィックスカード"),
+    "Keyboard lighting": (
+        "Klavye ışığı", "键盘灯光", "कीबोर्ड लाइटिंग", "Iluminación del teclado", "إضاءة لوحة المفاتيح", "Éclairage du clavier", "Iluminação do teclado", "Подсветка клавиатуры", "Tastaturbeleuchtung", "キーボードライト"),
+    "Unchanged": (
+        "Değiştirme", "不更改", "बदलें नहीं", "Sin cambios", "بدون تغيير", "Inchangé", "Sem alteração", "Не менять", "Unverändert", "変更しない"),
+    "the In game column applies when one is running": (
+        "biri açılınca Oyunda sütunu geçerli olur", "有游戏运行时，使用“游戏中”一列", "गेम चलने पर “गेम में” कॉलम लागू होता है", "con un juego abierto, vale la columna En juego", "عند تشغيل لعبة يُطبَّق عمود «في اللعبة»", "quand un jeu tourne, la colonne En jeu s'applique", "com um jogo aberto, vale a coluna No jogo", "при запуске игры действует столбец «В игре»", "läuft ein Spiel, gilt die Spalte Im Spiel", "ゲーム起動中は「ゲーム中」の列が適用されます"),
+    "Mode while playing": (
+        "Oynarken mod", "游戏时的模式", "खेलते समय का मोड", "Modo al jugar", "الوضع أثناء اللعب", "Mode en jeu", "Modo ao jogar", "Режим в игре", "Modus beim Spielen", "プレイ中のモード"),
+    "Games are in Settings": (
+        "Oyunlar artık Ayarlar'da", "游戏现在在设置中", "गेम अब सेटिंग्स में हैं", "Los juegos ahora están en Ajustes", "الألعاب الآن في الإعدادات", "Les jeux sont maintenant dans Paramètres", "Os jogos agora estão em Configurações", "Игры теперь в Настройках", "Spiele gibt es jetzt in den Einstellungen", "ゲームは設定に移動しました"),
+    "Charge": (
+        "Şarj", "充电", "चार्ज", "Carga", "الشحن", "Charge", "Carga", "Заряд", "Laden", "充電"),
+    "Health {n}%": (
+        "Sağlık %{n}", "健康度 {n}%", "सेहत {n}%", "Salud {n} %", "الصحة {n}%", "Santé {n} %", "Saúde {n}%", "Здоровье {n}%", "Zustand {n}%", "健全性 {n}%"),
+    "{full} of {design} Wh": (
+        "{full} / {design} Wh", "{full} / {design} Wh", "{full} / {design} Wh", "{full} de {design} Wh", "{full} / {design} Wh", "{full} sur {design} Wh", "{full} de {design} Wh", "{full} из {design} Wh", "{full} von {design} Wh", "{full} / {design} Wh"),
+    "{n} cycles": (
+        "{n} döngü", "{n} 次循环", "{n} चक्र", "{n} ciclos", "{n} دورة", "{n} cycles", "{n} ciclos", "{n} циклов", "{n} Zyklen", "{n} サイクル"),
+    "Charge to 100% once": (
+        "Bir kez %100 şarj et", "充电至 100% 一次", "एक बार 100% तक चार्ज करें", "Cargar al 100 % una vez", "اشحن حتى 100% مرة واحدة", "Charger à 100 % une fois", "Carregar até 100% uma vez", "Один раз зарядить до 100%", "Einmal auf 100% laden", "一度だけ100%まで充電"),
+    "Charging to 100% once": (
+        "Bir kez %100'e şarj ediliyor", "正在一次性充电至 100%", "एक बार 100% तक चार्ज हो रहा है", "Cargando al 100 % una vez", "جارٍ الشحن حتى 100% مرة واحدة", "Charge à 100 % une fois en cours", "Carregando até 100% uma vez", "Однократная зарядка до 100%", "Einmaliges Laden auf 100%", "一度だけ100%まで充電中"),
+    # ---- System card, battery details and charge presets ----
+    "System": (
+        "Sistem", "系统", "सिस्टम", "Sistema", "النظام", "Système", "Sistema", "Система", "System", "システム"),
+    "Sleep type": (
+        "Uyku türü", "睡眠类型", "स्लीप का प्रकार", "Tipo de suspensión", "نوع السكون", "Type de veille",
+        "Tipo de suspensão", "Тип сна", "Ruhezustandstyp", "スリープの種類"),
+    "s2idle wakes fast but uses more battery while asleep. deep saves battery but wakes slower.": (
+        "s2idle hızlı uyanır ama uykuda daha çok pil harcar. deep daha az pil harcar ama geç uyanır.",
+        "s2idle 唤醒快，但睡眠时更耗电。deep 更省电，但唤醒较慢。",
+        "s2idle जल्दी जागता है पर स्लीप में ज़्यादा बैटरी खर्च करता है। deep बैटरी बचाता है पर देर से जागता है।",
+        "s2idle despierta rápido pero gasta más batería en suspensión. deep ahorra batería pero despierta más despacio.",
+        "s2idle يستيقظ بسرعة لكنه يستهلك بطارية أكثر أثناء السكون. deep يوفّر البطارية لكنه يستيقظ أبطأ.",
+        "s2idle se réveille vite mais consomme plus de batterie en veille. deep économise la batterie mais se réveille plus lentement.",
+        "s2idle acorda rápido, mas gasta mais bateria em suspensão. deep economiza bateria, mas acorda mais devagar.",
+        "s2idle быстро просыпается, но во сне расходует больше заряда. deep экономит заряд, но просыпается медленнее.",
+        "s2idle wacht schnell auf, verbraucht im Ruhezustand aber mehr Akku. deep spart Akku, wacht aber langsamer auf.",
+        "s2idle は素早く復帰しますが、スリープ中の電池消費が多くなります。deep は電池を節約しますが、復帰に時間がかかります。"),
+    "Sleep type is not offered on this device": (
+        "Bu cihazda bu uyku türü sunulmuyor", "此设备不提供该睡眠类型", "इस डिवाइस पर यह स्लीप प्रकार उपलब्ध नहीं है",
+        "Este dispositivo no ofrece este tipo de suspensión", "هذا الجهاز لا يوفّر نوع السكون هذا",
+        "Ce type de veille n'est pas proposé sur cet appareil", "Este tipo de suspensão não é oferecido neste dispositivo",
+        "Этот тип сна недоступен на этом устройстве", "Dieser Ruhezustandstyp wird auf diesem Gerät nicht angeboten",
+        "このデバイスではこのスリープの種類は使えません"),
+    "Invalid value for sleep type": (
+        "Geçersiz uyku türü değeri", "睡眠类型的值无效", "स्लीप प्रकार का मान अमान्य है",
+        "Valor no válido para el tipo de suspensión", "قيمة غير صالحة لنوع السكون",
+        "Valeur non valide pour le type de veille", "Valor inválido para o tipo de suspensão",
+        "Недопустимое значение типа сна", "Ungültiger Wert für den Ruhezustandstyp", "スリープの種類の値が無効です"),
+    "Keep running with the lid closed": (
+        "Kapak kapanınca çalışmaya devam et", "合盖后继续运行", "ढक्कन बंद होने पर भी चलता रहे",
+        "Seguir funcionando con la tapa cerrada", "الاستمرار في العمل والغطاء مغلق", "Continuer avec l'écran rabattu",
+        "Continuar funcionando com a tampa fechada", "Продолжать работу с закрытой крышкой",
+        "Bei geschlossenem Deckel weiterlaufen", "蓋を閉じても動作を続ける"),
+    "The system already ignores the lid (logind).": (
+        "Sistem kapağı zaten yok sayıyor (logind).", "系统已忽略合盖操作 (logind)。",
+        "सिस्टम पहले से ढक्कन को अनदेखा करता है (logind)।", "El sistema ya ignora la tapa (logind).",
+        "النظام يتجاهل الغطاء بالفعل (logind).", "Le système ignore déjà l'écran rabattu (logind).",
+        "O sistema já ignora a tampa (logind).", "Система уже игнорирует крышку (logind).",
+        "Das System ignoriert den Deckel bereits (logind).", "システムはすでに蓋の開閉を無視しています (logind)。"),
+    "KDE may still sleep on lid close. Set it in System Settings --> Power Management.": (
+        "KDE kapak kapanınca yine de uyuyabilir. Sistem Ayarları --> Güç Yönetimi bölümünden ayarlayın.",
+        "合盖时 KDE 仍可能进入睡眠。请在 系统设置 --> 电源管理 中设置。",
+        "ढक्कन बंद होने पर KDE फिर भी स्लीप कर सकता है। इसे सिस्टम सेटिंग्स --> पावर मैनेजमेंट में सेट करें।",
+        "KDE puede suspender igualmente al cerrar la tapa. Configúralo en Preferencias del sistema --> Gestión de energía.",
+        "قد يدخل KDE في السكون عند إغلاق الغطاء رغم ذلك. اضبط ذلك في إعدادات النظام --> إدارة الطاقة.",
+        "KDE peut quand même se mettre en veille à la fermeture. Réglez-le dans Configuration du système --> Gestion de l'énergie.",
+        "O KDE ainda pode suspender ao fechar a tampa. Configure em Configurações do sistema --> Gerenciamento de energia.",
+        "KDE всё равно может уйти в сон при закрытии крышки. Настройте это в Параметры системы --> Управление питанием.",
+        "KDE kann beim Schließen des Deckels trotzdem in den Ruhezustand gehen. Stelle das unter Systemeinstellungen --> Energieverwaltung ein.",
+        "蓋を閉じると KDE がスリープすることがあります。システム設定 --> 電源管理 で設定してください。"),
+    "Could not keep the lid from sleeping: {e}": (
+        "Kapağın uykuya sokması engellenemedi: {e}", "无法阻止合盖睡眠：{e}",
+        "ढक्कन से होने वाली स्लीप रोकी नहीं जा सकी: {e}", "No se pudo evitar la suspensión al cerrar la tapa: {e}",
+        "تعذّر منع السكون عند إغلاق الغطاء: {e}", "Impossible d'empêcher la veille à la fermeture de l'écran : {e}",
+        "Não foi possível impedir a suspensão ao fechar a tampa: {e}", "Не удалось запретить сон при закрытии крышки: {e}",
+        "Der Ruhezustand beim Schließen des Deckels konnte nicht verhindert werden: {e}",
+        "蓋を閉じたときのスリープを防げませんでした: {e}"),
+    "Invalid value for lid setting": (
+        "Geçersiz kapak ayarı değeri", "合盖设置的值无效", "ढक्कन सेटिंग का मान अमान्य है",
+        "Valor no válido para el ajuste de la tapa", "قيمة غير صالحة لإعداد الغطاء",
+        "Valeur non valide pour le réglage de l'écran rabattu", "Valor inválido para a configuração da tampa",
+        "Недопустимое значение настройки крышки", "Ungültiger Wert für die Deckeleinstellung", "蓋の設定の値が無効です"),
+    "Stop nvidia-powerd on battery": (
+        "Pilde nvidia-powerd'yi durdur", "使用电池时停止 nvidia-powerd", "बैटरी पर nvidia-powerd रोकें",
+        "Detener nvidia-powerd con batería", "إيقاف nvidia-powerd على البطارية", "Arrêter nvidia-powerd sur batterie",
+        "Parar o nvidia-powerd na bateria", "Останавливать nvidia-powerd от батареи", "nvidia-powerd im Akkubetrieb stoppen",
+        "バッテリー使用時に nvidia-powerd を停止"),
+    "Saves a little power. The service starts again when the charger is connected.": (
+        "Biraz güç tasarrufu sağlar. Şarj kablosu takılınca servis yeniden başlar.",
+        "可节省少量电量。连接充电器后服务会重新启动。",
+        "थोड़ी बिजली बचाता है। चार्जर लगाने पर सेवा फिर से शुरू होती है।",
+        "Ahorra un poco de energía. El servicio vuelve a iniciarse al conectar el cargador.",
+        "يوفّر قليلًا من الطاقة. تعود الخدمة للعمل عند توصيل الشاحن.",
+        "Économise un peu d'énergie. Le service redémarre quand le chargeur est branché.",
+        "Economiza um pouco de energia. O serviço volta a iniciar quando o carregador é conectado.",
+        "Немного экономит энергию. Служба снова запускается при подключении зарядного устройства.",
+        "Spart etwas Energie. Der Dienst startet wieder, wenn das Ladegerät angeschlossen wird.",
+        "少し電力を節約します。充電器をつなぐとサービスが再び起動します。"),
+    "Could not stop nvidia-powerd": (
+        "nvidia-powerd durdurulamadı", "无法停止 nvidia-powerd", "nvidia-powerd रोका नहीं जा सका",
+        "No se pudo detener nvidia-powerd", "تعذّر إيقاف nvidia-powerd", "Impossible d'arrêter nvidia-powerd",
+        "Não foi possível parar o nvidia-powerd", "Не удалось остановить nvidia-powerd",
+        "nvidia-powerd konnte nicht gestoppt werden", "nvidia-powerd を停止できませんでした"),
+    "Invalid value for nvidia-powerd setting": (
+        "Geçersiz nvidia-powerd ayarı değeri", "nvidia-powerd 设置的值无效", "nvidia-powerd सेटिंग का मान अमान्य है",
+        "Valor no válido para el ajuste de nvidia-powerd", "قيمة غير صالحة لإعداد nvidia-powerd",
+        "Valeur non valide pour le réglage nvidia-powerd", "Valor inválido para a configuração do nvidia-powerd",
+        "Недопустимое значение настройки nvidia-powerd", "Ungültiger Wert für die nvidia-powerd-Einstellung",
+        "nvidia-powerd の設定の値が無効です"),
+    "USB-C charger": (
+        "USB-C şarj", "USB-C 充电器", "USB-C चार्जर", "Cargador USB-C", "شاحن USB-C", "Chargeur USB-C",
+        "Carregador USB-C", "Зарядка USB-C", "USB-C-Ladegerät", "USB-C 充電器"),
+    "Mode used when only a USB-C charger is connected.": (
+        "Yalnızca USB-C şarj aleti takılıyken kullanılacak mod.", "仅连接 USB-C 充电器时使用的模式。",
+        "केवल USB-C चार्जर लगे होने पर इस्तेमाल होने वाला मोड।", "Modo usado cuando solo hay un cargador USB-C conectado.",
+        "الوضع المستخدم عند توصيل شاحن USB-C فقط.", "Mode utilisé quand seul un chargeur USB-C est branché.",
+        "Modo usado quando apenas um carregador USB-C está conectado.", "Режим, когда подключена только зарядка USB-C.",
+        "Modus, wenn nur ein USB-C-Ladegerät angeschlossen ist.", "USB-C 充電器だけが接続されているときに使うモード。"),
+    "Power source must be 'ac', 'battery' or 'usbc'": (
+        "Güç kaynağı 'ac', 'battery' veya 'usbc' olmalı", "电源必须是 'ac'、'battery' 或 'usbc'",
+        "पावर स्रोत 'ac', 'battery' या 'usbc' होना चाहिए", "La fuente de alimentación debe ser 'ac', 'battery' o 'usbc'",
+        "يجب أن يكون مصدر الطاقة 'ac' أو 'battery' أو 'usbc'", "La source d'alimentation doit être 'ac', 'battery' ou 'usbc'",
+        "A fonte de energia deve ser 'ac', 'battery' ou 'usbc'", "Источник питания должен быть 'ac', 'battery' или 'usbc'",
+        "Die Stromquelle muss 'ac', 'battery' oder 'usbc' sein", "電源は 'ac'、'battery'、'usbc' のいずれかでなければなりません"),
+    "Voltage {v} V": (
+        "Gerilim {v} V", "电压 {v} V", "वोल्टेज {v} V", "Tensión {v} V", "الجهد {v} V", "Tension {v} V",
+        "Tensão {v} V", "Напряжение {v} В", "Spannung {v} V", "電圧 {v} V"),
+    "Manufacturer {name}": (
+        "Üretici {name}", "制造商 {name}", "निर्माता {name}", "Fabricante {name}", "الشركة المصنّعة {name}",
+        "Fabricant {name}", "Fabricante {name}", "Производитель {name}", "Hersteller {name}", "メーカー {name}"),
+    "Technology {name}": (
+        "Teknoloji {name}", "电池技术 {name}", "तकनीक {name}", "Tecnología {name}", "التقنية {name}",
+        "Technologie {name}", "Tecnologia {name}", "Технология {name}", "Technologie {name}", "種類 {name}"),
+    "Stop charging at {n}%": (
+        "Şarjı %{n} seviyesinde durdur", "充到 {n}% 时停止充电", "{n}% पर चार्जिंग रोकें", "Dejar de cargar al {n} %",
+        "إيقاف الشحن عند {n}%", "Arrêter la charge à {n} %", "Parar de carregar em {n}%", "Прекращать зарядку на {n}%",
+        "Laden bei {n}% beenden", "{n}% で充電を停止"),
+    "Cancel": (
+        "İptal", "取消", "रद्द करें", "Cancelar", "إلغاء", "Annuler", "Cancelar", "Отмена", "Abbrechen", "キャンセル"),
+    "Keys": (
+        "Tuşlar", "按键", "कुंजियाँ", "Teclas", "المفاتيح", "Touches", "Teclas", "Клавиши", "Tasten", "キー"),
+    "Theme": (
+        "Tema", "主题", "थीम", "Tema", "السمة", "Thème", "Tema", "Тема", "Design", "テーマ"),
+    "Applies after a restart": (
+        "Yeniden başlatınca geçerli olur", "重启后生效", "रीस्टार्ट के बाद लागू होगा", "Se aplica al reiniciar", "يسري بعد إعادة التشغيل", "Pris en compte après redémarrage", "Vale após reiniciar", "Вступит в силу после перезапуска", "Gilt nach einem Neustart", "再起動後に反映されます"),
+    "{h} h {m} min left": (
+        "{h} sa {m} dk kaldı", "剩余 {h} 小时 {m} 分钟", "{h} घं {m} मि शेष", "quedan {h} h {m} min", "متبقي {h} س {m} د", "{h} h {m} min restantes", "restam {h} h {m} min", "осталось {h} ч {m} мин", "noch {h} Std. {m} Min.", "残り {h} 時間 {m} 分"),
+    "{m} min left": (
+        "{m} dk kaldı", "剩余 {m} 分钟", "{m} मि शेष", "quedan {m} min", "متبقي {m} د", "{m} min restantes", "restam {m} min", "осталось {m} мин", "noch {m} Min.", "残り {m} 分"),
+    # window and tray preferences (Settings window)
+    "Show temperatures in Fahrenheit": (
+        "Sıcaklıkları Fahrenheit olarak göster", "以华氏度显示温度", "तापमान फ़ारेनहाइट में दिखाएँ",
+        "Mostrar temperaturas en Fahrenheit", "عرض درجات الحرارة بالفهرنهايت", "Afficher les températures en Fahrenheit",
+        "Mostrar temperaturas em Fahrenheit", "Показывать температуру в Фаренгейтах", "Temperaturen in Fahrenheit anzeigen",
+        "温度を華氏で表示"),
+    "Keep the window on top": (
+        "Pencereyi hep üstte tut", "窗口始终置顶", "विंडो हमेशा ऊपर रखें", "Mantener la ventana encima",
+        "إبقاء النافذة في الأعلى", "Garder la fenêtre au premier plan", "Manter a janela por cima",
+        "Окно поверх остальных", "Fenster immer im Vordergrund", "ウィンドウを常に手前に表示"),
+    "Not available on this desktop": (
+        "Bu masaüstünde kullanılamıyor", "此桌面环境不支持", "इस डेस्कटॉप पर उपलब्ध नहीं", "No disponible en este escritorio",
+        "غير متاح على سطح المكتب هذا", "Non disponible sur ce bureau", "Indisponível neste ambiente de trabalho",
+        "Недоступно в этой среде рабочего стола", "Auf diesem Desktop nicht verfügbar", "このデスクトップでは使用できません"),
+    "Show notifications": (
+        "Bildirimleri göster", "显示通知", "सूचनाएँ दिखाएँ", "Mostrar notificaciones", "عرض الإشعارات",
+        "Afficher les notifications", "Mostrar notificações", "Показывать уведомления", "Benachrichtigungen anzeigen",
+        "通知を表示"),
+    "Mode: {name}": (
+        "Mod: {name}", "模式：{name}", "मोड: {name}", "Modo: {name}", "الوضع: {name}", "Mode : {name}", "Modo: {name}",
+        "Режим: {name}", "Modus: {name}", "モード: {name}"),
+    "Start in the tray": (
+        "Tepside başlat", "启动时最小化到托盘", "ट्रे में शुरू करें", "Iniciar en la bandeja", "البدء في شريط النظام",
+        "Démarrer dans la zone de notification", "Iniciar na bandeja", "Запускать в трее", "Im Infobereich starten",
+        "トレイで起動"),
+    "Used with Start at login": (
+        "Oturum açılışında başlat açıkken geçerlidir", "在开启“登录时启动”时生效",
+        "“लॉगिन पर शुरू करें” चालू होने पर लागू", "Se usa con «Iniciar al iniciar sesión»",
+        "يُستخدم مع «التشغيل عند تسجيل الدخول»", "Utilisé avec « Lancer à l'ouverture de session »",
+        "Usado com “Iniciar ao entrar”", "Работает вместе с «Запускать при входе»",
+        "Gilt zusammen mit „Beim Anmelden starten“", "「ログイン時に起動」がオンのときに有効"),
+    "Tray icon": (
+        "Tepsi simgesi", "托盘图标", "ट्रे आइकन", "Icono de la bandeja", "أيقونة شريط النظام",
+        "Icône de la zone de notification", "Ícone da bandeja", "Значок в трее", "Symbol im Infobereich", "トレイアイコン"),
+    "Colored": (
+        "Renkli", "彩色", "रंगीन", "En color", "ملوّنة", "En couleur", "Colorido", "Цветной", "Farbig", "カラー"),
+    "White": (
+        "Beyaz", "白色", "सफ़ेद", "Blanco", "أبيض", "Blanc", "Branco", "Белый", "Weiß", "白"),
+    "Black": (
+        "Siyah", "黑色", "काला", "Negro", "أسود", "Noir", "Preto", "Чёрный", "Schwarz", "黒"),
+    "Show CPU temperature in the tray": (
+        "Tepside CPU sıcaklığını göster", "在托盘中显示 CPU 温度", "ट्रे में CPU तापमान दिखाएँ",
+        "Mostrar la temperatura de la CPU en la bandeja", "عرض حرارة المعالج في شريط النظام",
+        "Afficher la température du CPU dans la zone de notification", "Mostrar a temperatura da CPU na bandeja",
+        "Показывать температуру CPU в трее", "CPU-Temperatur im Infobereich anzeigen", "トレイに CPU 温度を表示"),
+    "Show GPU temperature in the tray": (
+        "Tepside GPU sıcaklığını göster", "在托盘中显示 GPU 温度", "ट्रे में GPU तापमान दिखाएँ",
+        "Mostrar la temperatura de la GPU en la bandeja", "عرض حرارة بطاقة الرسوميات في شريط النظام",
+        "Afficher la température du GPU dans la zone de notification", "Mostrar a temperatura da GPU na bandeja",
+        "Показывать температуру GPU в трее", "GPU-Temperatur im Infobereich anzeigen", "トレイに GPU 温度を表示"),
+    # dGPU processes window (item 27)
+    "Processes using the dGPU": (
+        "dGPU kullanan işlemler", "使用独显的进程", "dGPU का उपयोग करने वाली प्रक्रियाएँ", "Procesos que usan la dGPU",
+        "العمليات التي تستخدم dGPU", "Processus utilisant le dGPU", "Processos usando a dGPU",
+        "Процессы, использующие dGPU", "Prozesse, die die dGPU nutzen", "dGPU を使用しているプロセス"),
+    "No process is using the dGPU.": (
+        "dGPU'yu kullanan işlem yok.", "没有进程在使用独显。", "कोई प्रक्रिया dGPU का उपयोग नहीं कर रही है।",
+        "Ningún proceso está usando la dGPU.", "لا توجد عملية تستخدم dGPU.", "Aucun processus n'utilise le dGPU.",
+        "Nenhum processo está usando a dGPU.", "Ни один процесс не использует dGPU.",
+        "Kein Prozess nutzt die dGPU.", "dGPU を使用しているプロセスはありません。"),
+    "Refresh": (
+        "Yenile", "刷新", "रीफ़्रेश करें", "Actualizar", "تحديث", "Actualiser", "Atualizar", "Обновить",
+        "Aktualisieren", "更新"),
+    "Close": (
+        "Kapat", "关闭", "बंद करें", "Cerrar", "إغلاق", "Fermer", "Fechar", "Закрыть", "Schließen", "閉じる"),
+    "Close app": (
+        "Uygulamayı kapat", "关闭应用", "ऐप बंद करें", "Cerrar aplicación", "إغلاق التطبيق", "Fermer l'application",
+        "Fechar aplicativo", "Закрыть приложение", "App schließen", "アプリを閉じる"),
+    "Force close": (
+        "Zorla kapat", "强制关闭", "ज़बरदस्ती बंद करें", "Forzar cierre", "إغلاق إجباري", "Forcer la fermeture",
+        "Forçar fechamento", "Закрыть принудительно", "Beenden erzwingen", "強制終了"),
+    "Switch now": (
+        "Şimdi geç", "立即切换", "अभी बदलें", "Cambiar ahora", "التبديل الآن", "Basculer maintenant", "Mudar agora",
+        "Переключить сейчас", "Jetzt wechseln", "今すぐ切り替え"),
+    "Switch now closes every process below that can be closed and turns the dGPU off. Unsaved work in them is lost.": (
+        "Şimdi geç, aşağıdaki kapatılabilir tüm işlemleri kapatır ve dGPU'yu kapatır. Bu işlemlerdeki kaydedilmemiş işler kaybolur.",
+        "立即切换会关闭下方所有可关闭的进程并关闭独显。这些进程中未保存的内容将会丢失。",
+        "अभी बदलें नीचे की हर बंद की जा सकने वाली प्रक्रिया को बंद करता है और dGPU बंद कर देता है। उनमें बिना सहेजा काम खो जाएगा।",
+        "Cambiar ahora cierra todos los procesos de abajo que se pueden cerrar y apaga la dGPU. Se pierde el trabajo sin guardar en ellos.",
+        "يغلق «التبديل الآن» كل العمليات القابلة للإغلاق أدناه ويطفئ dGPU. سيضيع العمل غير المحفوظ فيها.",
+        "Basculer maintenant ferme tous les processus ci-dessous qui peuvent l'être et éteint le dGPU. Le travail non enregistré y est perdu.",
+        "Mudar agora fecha todos os processos abaixo que podem ser fechados e desliga a dGPU. O trabalho não salvo neles é perdido.",
+        "«Переключить сейчас» закрывает все процессы ниже, которые можно закрыть, и выключает dGPU. Несохранённые данные в них будут потеряны.",
+        "Jetzt wechseln beendet alle unten aufgeführten Prozesse, die beendet werden können, und schaltet die dGPU ab. Nicht gespeicherte Arbeit darin geht verloren.",
+        "今すぐ切り替えると、下の終了できるプロセスをすべて終了し、dGPU をオフにします。保存していない作業は失われます。"),
+    "Ask {name} (PID {pid}) to close?": (
+        "{name} (PID {pid}) kapatılsın mı?", "要请求 {name}（PID {pid}）关闭吗？", "{name} (PID {pid}) को बंद करने के लिए कहें?",
+        "¿Pedir a {name} (PID {pid}) que se cierre?", "هل تطلب من {name} (PID {pid}) الإغلاق؟",
+        "Demander à {name} (PID {pid}) de se fermer ?", "Pedir para {name} (PID {pid}) fechar?",
+        "Попросить {name} (PID {pid}) закрыться?", "{name} (PID {pid}) zum Beenden auffordern?",
+        "{name} (PID {pid}) に終了を要求しますか？"),
+    "Force {name} (PID {pid}) to close? Unsaved work is lost.": (
+        "{name} (PID {pid}) zorla kapatılsın mı? Kaydedilmemiş işler kaybolur.",
+        "要强制关闭 {name}（PID {pid}）吗？未保存的内容将会丢失。",
+        "{name} (PID {pid}) को ज़बरदस्ती बंद करें? बिना सहेजा काम खो जाएगा।",
+        "¿Forzar el cierre de {name} (PID {pid})? Se pierde el trabajo sin guardar.",
+        "هل تفرض إغلاق {name} (PID {pid})؟ سيضيع العمل غير المحفوظ.",
+        "Forcer la fermeture de {name} (PID {pid}) ? Le travail non enregistré est perdu.",
+        "Forçar o fechamento de {name} (PID {pid})? O trabalho não salvo é perdido.",
+        "Принудительно закрыть {name} (PID {pid})? Несохранённые данные будут потеряны.",
+        "{name} (PID {pid}) zwangsweise beenden? Nicht gespeicherte Arbeit geht verloren.",
+        "{name} (PID {pid}) を強制終了しますか？保存していない作業は失われます。"),
+    "Needed by the desktop session": (
+        "Masaüstü oturumu için gerekli", "桌面会话需要", "डेस्कटॉप सत्र के लिए ज़रूरी", "Necesario para la sesión de escritorio",
+        "مطلوب لجلسة سطح المكتب", "Nécessaire à la session de bureau", "Necessário para a sessão da área de trabalho",
+        "Нужен для сеанса рабочего стола", "Für die Desktop-Sitzung nötig", "デスクトップセッションに必要"),
+    "System service": (
+        "Sistem hizmeti", "系统服务", "सिस्टम सेवा", "Servicio del sistema", "خدمة نظام", "Service système",
+        "Serviço do sistema", "Системная служба", "Systemdienst", "システムサービス"),
+    "Owned by another user": (
+        "Başka bir kullanıcıya ait", "属于其他用户", "किसी दूसरे उपयोगकर्ता का", "Pertenece a otro usuario",
+        "يملكها مستخدم آخر", "Appartient à un autre utilisateur", "Pertence a outro usuário",
+        "Принадлежит другому пользователю", "Gehört einem anderen Benutzer", "別のユーザーのプロセス"),
+    "The dGPU is still held by {users}; close them or restart": (
+        "dGPU'yu hâlâ {users} tutuyor; bunları kapatın ya da yeniden başlatın",
+        "独显仍被 {users} 占用；请关闭它们或重新启动",
+        "dGPU को अभी भी {users} पकड़े हुए हैं; उन्हें बंद करें या रीस्टार्ट करें",
+        "La dGPU sigue en uso por {users}; ciérralos o reinicia",
+        "لا تزال dGPU مستخدمة من {users}؛ أغلقها أو أعد التشغيل",
+        "Le dGPU est encore utilisé par {users} ; fermez-les ou redémarrez",
+        "A dGPU ainda está em uso por {users}; feche-os ou reinicie",
+        "dGPU всё ещё занят: {users}; закройте их или перезагрузитесь",
+        "Die dGPU wird noch von {users} belegt; beenden Sie sie oder starten Sie neu",
+        "dGPU はまだ {users} が使用中です。終了するか再起動してください"),
+    "Switch now is only for the firmware backend": (
+        "Şimdi geç yalnızca donanım yazılımı motoru içindir", "立即切换仅适用于固件后端",
+        "अभी बदलें केवल फ़र्मवेयर बैकएंड के लिए है", "Cambiar ahora solo es para el motor de firmware",
+        "التبديل الآن متاح فقط لمحرك البرنامج الثابت", "Basculer maintenant ne concerne que le moteur firmware",
+        "Mudar agora é só para o mecanismo de firmware", "«Переключить сейчас» доступно только для движка прошивки",
+        "Jetzt wechseln gibt es nur für die Firmware-Engine", "今すぐ切り替えはファームウェアエンジン専用です"),
+    "That process is not using the dGPU any more": (
+        "Bu işlem artık dGPU'yu kullanmıyor", "该进程已不再使用独显", "यह प्रक्रिया अब dGPU का उपयोग नहीं कर रही है",
+        "Ese proceso ya no está usando la dGPU", "لم تعد هذه العملية تستخدم dGPU", "Ce processus n'utilise plus le dGPU",
+        "Esse processo não está mais usando a dGPU", "Этот процесс больше не использует dGPU",
+        "Dieser Prozess nutzt die dGPU nicht mehr", "そのプロセスはもう dGPU を使用していません"),
+    "This process cannot be closed from here": (
+        "Bu işlem buradan kapatılamaz", "无法在此关闭该进程", "इस प्रक्रिया को यहाँ से बंद नहीं किया जा सकता",
+        "Este proceso no se puede cerrar desde aquí", "لا يمكن إغلاق هذه العملية من هنا",
+        "Ce processus ne peut pas être fermé d'ici", "Este processo não pode ser fechado daqui",
+        "Этот процесс нельзя закрыть отсюда", "Dieser Prozess kann hier nicht beendet werden",
+        "このプロセスはここから終了できません"),
+    # PCI backend (item 44)
+    "PCI": ("PCI", "PCI", "PCI", "PCI", "PCI", "PCI", "PCI", "PCI", "PCI", "PCI"),
+    "Eco by removing the dGPU from the PCI bus; for laptops without a firmware switch": (
+        "dGPU'yu PCI veri yolundan çıkararak Eco; donanım yazılımında anahtarı olmayan dizüstüler için",
+        "通过将独显从 PCI 总线移除实现节能；适用于固件中没有开关的笔记本",
+        "dGPU को PCI बस से हटाकर Eco; उन लैपटॉप के लिए जिनके फ़र्मवेयर में स्विच नहीं है",
+        "Eco quitando la dGPU del bus PCI; para portátiles sin interruptor en el firmware",
+        "Eco بإزالة dGPU من ناقل PCI؛ للحواسيب المحمولة التي لا يوجد في برنامجها الثابت مفتاح",
+        "Éco en retirant le dGPU du bus PCI ; pour les portables sans interrupteur dans le firmware",
+        "Eco removendo a dGPU do barramento PCI; para notebooks sem chave no firmware",
+        "Eco путём удаления dGPU с шины PCI; для ноутбуков без переключателя в прошивке",
+        "Eco durch Entfernen der dGPU vom PCI-Bus; für Laptops ohne Schalter in der Firmware",
+        "dGPU を PCI バスから外して Eco にします。ファームウェアに切り替えスイッチがないノート PC 向け"),
+    "The PCI backend needs an NVIDIA dGPU and no display wired to it": (
+        "PCI motoru bir NVIDIA dGPU ister ve ekran ona doğrudan bağlı olmamalı",
+        "PCI 后端需要 NVIDIA 独显，且显示屏不能直连到它",
+        "PCI बैकएंड को NVIDIA dGPU चाहिए और डिस्प्ले उससे सीधे जुड़ा नहीं होना चाहिए",
+        "El motor PCI necesita una dGPU NVIDIA y ninguna pantalla conectada a ella",
+        "يحتاج محرك PCI إلى dGPU من NVIDIA وألا تكون الشاشة موصولة بها مباشرة",
+        "Le moteur PCI nécessite un dGPU NVIDIA sans écran branché directement dessus",
+        "O mecanismo PCI precisa de uma dGPU NVIDIA sem tela ligada diretamente a ela",
+        "Движку PCI нужен dGPU NVIDIA, к которому не подключён дисплей напрямую",
+        "Die PCI-Engine braucht eine NVIDIA-dGPU, an der kein Bildschirm direkt hängt",
+        "PCI エンジンには、ディスプレイが直接接続されていない NVIDIA dGPU が必要です"),
+    # Live monitor window
+    "Live monitor": (
+        "Canlı izleme", "实时监控", "लाइव मॉनिटर", "Monitor en vivo", "المراقبة المباشرة", "Moniteur en direct", "Monitor ao vivo", "Мониторинг", "Live-Monitor", "ライブモニター"),
+    "Open live monitor": (
+        "Canlı izlemeyi aç", "打开实时监控", "लाइव मॉनिटर खोलें", "Abrir monitor en vivo", "افتح المراقبة المباشرة", "Ouvrir le moniteur en direct", "Abrir monitor ao vivo", "Открыть мониторинг", "Live-Monitor öffnen", "ライブモニターを開く"),
+    "Temperature": (
+        "Sıcaklık", "温度", "तापमान", "Temperatura", "درجة الحرارة", "Température", "Temperatura", "Температура", "Temperatur", "温度"),
+    "Fan speed": (
+        "Fan hızı", "风扇转速", "पंखे की गति", "Velocidad del ventilador", "سرعة المروحة", "Vitesse des ventilateurs", "Velocidade da ventoinha", "Скорость вентиляторов", "Lüfterdrehzahl", "ファン回転数"),
+    "Power and load": (
+        "Güç ve yük", "功耗与负载", "पावर और लोड", "Consumo y carga", "الطاقة والحمل", "Puissance et charge", "Consumo e carga", "Мощность и нагрузка", "Leistung und Last", "電力と負荷"),
+    "Memory": (
+        "Bellek", "内存", "मेमोरी", "Memoria", "الذاكرة", "Mémoire", "Memória", "Память", "Speicher", "メモリ"),
+    "Pause": (
+        "Durdur", "暂停", "रोकें", "Pausar", "إيقاف مؤقت", "Pause", "Pausar", "Пауза", "Anhalten", "一時停止"),
+    "Resume": (
+        "Sürdür", "继续", "जारी रखें", "Reanudar", "استئناف", "Reprendre", "Retomar", "Продолжить", "Fortsetzen", "再開"),
+    "Last 5 minutes": (
+        "Son 5 dakika", "最近 5 分钟", "पिछले 5 मिनट", "Últimos 5 minutos", "آخر 5 دقائق", "5 dernières minutes", "Últimos 5 minutos", "Последние 5 минут", "Letzte 5 Minuten", "直近5分間"),
+    "Package power": (
+        "İşlemci paket gücü", "CPU 封装功耗", "CPU पैकेज पावर", "Potencia del paquete", "طاقة حزمة المعالج", "Puissance du package", "Potência do pacote", "Мощность процессора", "Package-Leistung", "パッケージ電力"),
+    "Battery drain": (
+        "Pilden çekilen güç", "电池放电功率", "बैटरी से खपत", "Consumo de batería", "السحب من البطارية", "Décharge de la batterie", "Consumo da bateria", "Расход батареи", "Akkuentladung", "バッテリー消費電力"),
+    "CPU load": (
+        "İşlemci yükü", "CPU 负载", "CPU लोड", "Carga de CPU", "حمل المعالج", "Charge CPU", "Carga da CPU", "Загрузка ЦП", "CPU-Last", "CPU 負荷"),
+    "GPU load": (
+        "Ekran kartı yükü", "GPU 负载", "GPU लोड", "Carga de GPU", "حمل بطاقة الرسومات", "Charge GPU", "Carga da GPU", "Загрузка ГП", "GPU-Last", "GPU 負荷"),
+    "RAM": (
+        "RAM", "内存", "RAM", "RAM", "RAM", "RAM", "RAM", "ОЗУ", "RAM", "RAM"),
+    "Video memory": (
+        "Ekran kartı belleği", "显存", "वीडियो मेमोरी", "Memoria de vídeo", "ذاكرة الفيديو", "Mémoire vidéo", "Memória de vídeo", "Видеопамять", "Grafikspeicher", "ビデオメモリ"),
+    "GPU is asleep, not read so it can stay asleep": (
+        "Ekran kartı uykuda; uyanmasın diye okunmuyor", "GPU 正在休眠，为避免唤醒而不读取", "GPU सो रहा है; जगने से बचाने के लिए पढ़ा नहीं जा रहा",
+        "La GPU está en reposo; no se lee para que siga así", "بطاقة الرسومات في وضع السكون؛ لا تُقرأ كي تبقى نائمة",
+        "Le GPU est en veille ; il n'est pas lu pour qu'il y reste", "A GPU está em repouso; não é lida para continuar assim",
+        "ГП спит; данные не читаются, чтобы его не будить", "Die GPU schläft; sie wird nicht abgefragt, damit sie schlafen bleibt",
+        "GPU はスリープ中です。起こさないよう読み取りません"),
+    "GPU is off": (
+        "Ekran kartı kapalı", "GPU 已关闭", "GPU बंद है", "La GPU está apagada", "بطاقة الرسومات متوقفة", "Le GPU est éteint", "A GPU está desligada", "ГП выключен", "Die GPU ist aus", "GPU はオフです"),
+    # ---- Fans and power tabs, Settings tabs ----
+    "Fans": ("Fanlar", "风扇", "फ़ैन", "Ventiladores", "المراوح", "Ventilateurs", "Ventoinhas", "Вентиляторы", "Lüfter", "ファン"),
+    "Automation": ("Otomatik", "自动化", "स्वचालन", "Automatización", "الأتمتة", "Automatisation", "Automação",
+                   "Автоматизация", "Automatisierung", "自動化"),
+    "Battery and hardware": ("Pil ve donanım", "电池与硬件", "बैटरी और हार्डवेयर", "Batería y hardware", "البطارية والعتاد",
+                             "Batterie et matériel", "Bateria e hardware", "Батарея и оборудование", "Akku und Hardware",
+                             "バッテリーとハードウェア"),
+    "Voice and desktop": ("Ses ve masaüstü", "语音与桌面", "आवाज़ और डेस्कटॉप", "Voz y escritorio", "الصوت وسطح المكتب",
+                          "Voix et bureau", "Voz e área de trabalho", "Голос и рабочий стол", "Sprache und Desktop",
+                          "音声とデスクトップ"),
+    "Appearance": ("Görünüm", "外观", "रूप-रंग", "Apariencia", "المظهر", "Apparence", "Aparência", "Оформление",
+                   "Darstellung", "外観"),
+    # ---- System information, diagnostics, updates and files ----
+    "System information": ("Sistem bilgisi", "系统信息", "सिस्टम जानकारी", "Información del sistema", "معلومات النظام", "Informations système", "Informações do sistema", "Сведения о системе", "Systeminformationen", "システム情報"),
+    "System information…": ("Sistem bilgisi…", "系统信息…", "सिस्टम जानकारी…", "Información del sistema…", "معلومات النظام…", "Informations système…", "Informações do sistema…", "Сведения о системе…", "Systeminformationen…", "システム情報…"),
+    "Processor": ("İşlemci", "处理器", "प्रोसेसर", "Procesador", "المعالج", "Processeur", "Processador", "Процессор", "Prozessor", "プロセッサー"),
+    "Graphics": ("Ekran kartı", "显卡", "ग्राफ़िक्स", "Gráficos", "الرسوميات", "Graphisme", "Gráficos", "Графика", "Grafik", "グラフィックス"),
+    "Storage": ("Depolama", "存储", "स्टोरेज", "Almacenamiento", "التخزين", "Stockage", "Armazenamento", "Накопители", "Speicher", "ストレージ"),
+    "Network": ("Ağ", "网络", "नेटवर्क", "Red", "الشبكة", "Réseau", "Rede", "Сеть", "Netzwerk", "ネットワーク"),
+    "Audio": ("Ses", "音频", "ऑडियो", "Audio", "الصوت", "Audio", "Áudio", "Звук", "Audio", "オーディオ"),
+    "Model": ("Model", "型号", "मॉडल", "Modelo", "الطراز", "Modèle", "Modelo", "Модель", "Modell", "モデル"),
+    "Manufacturer": ("Üretici", "制造商", "निर्माता", "Fabricante", "الشركة المصنعة", "Fabricant", "Fabricante", "Производитель", "Hersteller", "メーカー"),
+    "Board": ("Anakart", "主板", "मदरबोर्ड", "Placa base", "اللوحة الأم", "Carte mère", "Placa-mãe", "Материнская плата", "Mainboard", "マザーボード"),
+    "BIOS": ("BIOS", "BIOS", "BIOS", "BIOS", "BIOS", "BIOS", "BIOS", "BIOS", "BIOS", "BIOS"),
+    "Kernel": ("Çekirdek", "内核", "कर्नेल", "Kernel", "النواة", "Noyau", "Kernel", "Ядро", "Kernel", "カーネル"),
+    "Distribution": ("Dağıtım", "发行版", "डिस्ट्रीब्यूशन", "Distribución", "التوزيعة", "Distribution", "Distribuição", "Дистрибутив", "Distribution", "ディストリビューション"),
+    "Desktop": ("Masaüstü", "桌面", "डेस्कटॉप", "Escritorio", "سطح المكتب", "Bureau", "Área de trabalho", "Рабочий стол", "Desktop", "デスクトップ"),
+    "Session": ("Oturum", "会话", "सत्र", "Sesión", "الجلسة", "Session", "Sessão", "Сеанс", "Sitzung", "セッション"),
+    "Cores": ("Çekirdek sayısı", "核心数", "कोर", "Núcleos", "الأنوية", "Cœurs", "Núcleos", "Ядра", "Kerne", "コア数"),
+    "Threads": ("İş parçacığı", "线程数", "थ्रेड", "Hilos", "المسارات", "Threads", "Threads", "Потоки", "Threads", "スレッド数"),
+    "Frequency": ("Frekans", "频率", "फ़्रीक्वेंसी", "Frecuencia", "التردد", "Fréquence", "Frequência", "Частота", "Frequenz", "周波数"),
+    "Governor": ("Yönetici", "调速器", "गवर्नर", "Gobernador", "الحاكم", "Gouverneur", "Governador", "Регулятор", "Governor", "ガバナー"),
+    "Total": ("Toplam", "总计", "कुल", "Total", "الإجمالي", "Total", "Total", "Всего", "Gesamt", "合計"),
+    "Used": ("Kullanılan", "已用", "उपयोग में", "En uso", "المستخدم", "Utilisée", "Em uso", "Используется", "Belegt", "使用中"),
+    "Available": ("Kullanılabilir", "可用", "उपलब्ध", "Disponible", "المتاح", "Disponible", "Disponível", "Доступно", "Verfügbar", "利用可能"),
+    "Swap": ("Takas", "交换空间", "स्वैप", "Intercambio", "التبديل", "Swap", "Swap", "Подкачка", "Auslagerung", "スワップ"),
+    "Driver": ("Sürücü", "驱动程序", "ड्राइवर", "Controlador", "التعريف", "Pilote", "Driver", "Драйвер", "Treiber", "ドライバー"),
+    "Health": ("Sağlık", "健康度", "सेहत", "Salud", "الصحة", "Santé", "Saúde", "Здоровье", "Zustand", "健全性"),
+    "Technology": ("Teknoloji", "技术", "तकनीक", "Tecnología", "التقنية", "Technologie", "Tecnologia", "Технология", "Technologie", "種類"),
+    "Voltage": ("Gerilim", "电压", "वोल्टेज", "Voltaje", "الجهد", "Tension", "Tensão", "Напряжение", "Spannung", "電圧"),
+    "Boreas": ("Boreas", "Boreas", "Boreas", "Boreas", "Boreas", "Boreas", "Boreas", "Boreas", "Boreas", "Boreas"),
+    "Boreas version": ("Boreas sürümü", "Boreas 版本", "Boreas संस्करण", "Versión de Boreas", "إصدار Boreas", "Version de Boreas", "Versão do Boreas", "Версия Boreas", "Boreas-Version", "Boreas のバージョン"),
+    "Service version": ("Servis sürümü", "服务版本", "सेवा संस्करण", "Versión del servicio", "إصدار الخدمة", "Version du service", "Versão do serviço", "Версия службы", "Dienstversion", "サービスのバージョン"),
+    "Installed as": ("Kurulum biçimi", "安装方式", "इंस्टॉल का तरीका", "Instalado como", "طريقة التثبيت", "Installé avec", "Instalado como", "Способ установки", "Installiert als", "インストール方法"),
+    "Copy": ("Kopyala", "复制", "कॉपी करें", "Copiar", "نسخ", "Copier", "Copiar", "Копировать", "Kopieren", "コピー"),
+    "Copied": ("Kopyalandı", "已复制", "कॉपी हो गया", "Copiado", "تم النسخ", "Copié", "Copiado", "Скопировано", "Kopiert", "コピーしました"),
+    "Reading the system…": ("Sistem okunuyor…", "正在读取系统…", "सिस्टम पढ़ा जा रहा है…", "Leyendo el sistema…", "جارٍ قراءة النظام…", "Lecture du système…", "Lendo o sistema…", "Чтение сведений о системе…", "System wird gelesen…", "システムを読み込み中…"),
+    "Diagnostics": ("Tanılama", "诊断", "डायग्नोस्टिक्स", "Diagnóstico", "التشخيص", "Diagnostic", "Diagnóstico", "Диагностика", "Diagnose", "診断"),
+    "Diagnostics…": ("Tanılama…", "诊断…", "डायग्नोस्टिक्स…", "Diagnóstico…", "التشخيص…", "Diagnostic…", "Diagnóstico…", "Диагностика…", "Diagnose…", "診断…"),
+    "Collecting…": ("Toplanıyor…", "正在收集…", "जानकारी जुटाई जा रही है…", "Recopilando…", "جارٍ الجمع…", "Collecte en cours…", "Coletando…", "Сбор данных…", "Wird gesammelt…", "収集中…"),
+    "Save…": ("Kaydet…", "保存…", "सहेजें…", "Guardar…", "حفظ…", "Enregistrer…", "Salvar…", "Сохранить…", "Speichern…", "保存…"),
+    "Report a bug": ("Hata bildir", "报告错误", "बग रिपोर्ट करें", "Informar de un error", "الإبلاغ عن خطأ", "Signaler un bug", "Relatar um erro", "Сообщить об ошибке", "Fehler melden", "不具合を報告"),
+    "Nothing is sent by Boreas. Check the text before you share it.": (
+        "Boreas hiçbir şey göndermez. Paylaşmadan önce metni kontrol edin.",
+        "Boreas 不会发送任何内容。分享前请先检查文本。",
+        "Boreas कुछ भी नहीं भेजता। साझा करने से पहले टेक्स्ट जाँच लें।",
+        "Boreas no envía nada. Revise el texto antes de compartirlo.",
+        "لا يرسل Boreas أي شيء. راجع النص قبل مشاركته.",
+        "Boreas n'envoie rien. Vérifiez le texte avant de le partager.",
+        "O Boreas não envia nada. Confira o texto antes de compartilhá-lo.",
+        "Boreas ничего не отправляет. Проверьте текст, прежде чем делиться им.",
+        "Boreas sendet nichts. Prüfen Sie den Text, bevor Sie ihn teilen.",
+        "Boreas は何も送信しません。共有する前にテキストを確認してください。"),
+    "The diagnostics are copied. Paste them into the Diagnostics box of the new issue.": (
+        "Tanılama metni kopyalandı. Açılan sayfadaki Tanılama kutusuna yapıştırın.",
+        "诊断信息已复制。请将其粘贴到新问题的“Diagnostics”框中。",
+        "डायग्नोस्टिक्स कॉपी हो गया। इसे नए इश्यू के Diagnostics बॉक्स में पेस्ट करें।",
+        "El diagnóstico se ha copiado. Péguelo en el cuadro Diagnostics de la nueva incidencia.",
+        "تم نسخ التشخيص. الصقه في مربع Diagnostics في البلاغ الجديد.",
+        "Le diagnostic est copié. Collez-le dans le champ Diagnostics du nouveau ticket.",
+        "O diagnóstico foi copiado. Cole-o no campo Diagnostics da nova issue.",
+        "Диагностика скопирована. Вставьте её в поле Diagnostics нового обращения.",
+        "Die Diagnose ist kopiert. Fügen Sie sie in das Feld Diagnostics des neuen Issues ein.",
+        "診断情報をコピーしました。新しい Issue の Diagnostics 欄に貼り付けてください。"),
+    "The service is not running: only the system part is shown.": (
+        "Servis çalışmıyor: yalnızca sistem bölümü gösteriliyor.",
+        "服务未运行：仅显示系统部分。",
+        "सेवा नहीं चल रही है: केवल सिस्टम वाला हिस्सा दिखाया गया है।",
+        "El servicio no se está ejecutando: solo se muestra la parte del sistema.",
+        "الخدمة لا تعمل: يظهر جزء النظام فقط.",
+        "Le service ne tourne pas : seule la partie système est affichée.",
+        "O serviço não está em execução: só a parte do sistema é mostrada.",
+        "Служба не запущена: показана только часть о системе.",
+        "Der Dienst läuft nicht: nur der Systemteil wird angezeigt.",
+        "サービスが実行されていません。システムの部分だけを表示しています。"),
+    "Could not save the file: {error}": ("Dosya kaydedilemedi: {error}", "无法保存文件：{error}", "फ़ाइल सहेजी नहीं जा सकी: {error}", "No se pudo guardar el archivo: {error}", "تعذّر حفظ الملف: {error}", "Impossible d'enregistrer le fichier : {error}", "Não foi possível salvar o arquivo: {error}", "Не удалось сохранить файл: {error}", "Datei konnte nicht gespeichert werden: {error}", "ファイルを保存できませんでした: {error}"),
+    "Saved to {path}": ("{path} konumuna kaydedildi", "已保存到 {path}", "{path} में सहेजा गया", "Guardado en {path}", "تم الحفظ في {path}", "Enregistré dans {path}", "Salvo em {path}", "Сохранено в {path}", "Gespeichert unter {path}", "{path} に保存しました"),
+    "found": ("bulundu", "已找到", "मिला", "encontrado", "موجود", "trouvé", "encontrado", "найдено", "gefunden", "検出"),
+    "not found": ("bulunamadı", "未找到", "नहीं मिला", "no encontrado", "غير موجود", "introuvable", "não encontrado", "не найдено", "nicht gefunden", "未検出"),
+    "loaded": ("yüklü", "已加载", "लोड है", "cargado", "محمّل", "chargé", "carregado", "загружен", "geladen", "読み込み済み"),
+    "not loaded": ("yüklü değil", "未加载", "लोड नहीं है", "no cargado", "غير محمّل", "non chargé", "não carregado", "не загружен", "nicht geladen", "未読み込み"),
+    "one color": ("tek renk", "单色", "एक रंग", "un color", "لون واحد", "une couleur", "uma cor", "один цвет", "einfarbig", "単色"),
+    "unknown": ("bilinmiyor", "未知", "अज्ञात", "desconocido", "غير معروف", "inconnu", "desconhecido", "неизвестно", "unbekannt", "不明"),
+    "Wi-Fi": ("Wi-Fi", "Wi-Fi", "वाई-फ़ाई", "Wi-Fi", "واي فاي", "Wi-Fi", "Wi-Fi", "Wi-Fi", "WLAN", "Wi-Fi"),
+    "Ethernet": ("Ethernet", "以太网", "ईथरनेट", "Ethernet", "إيثرنت", "Ethernet", "Ethernet", "Ethernet", "Ethernet", "イーサネット"),
+    "active": ("etkin", "活动", "सक्रिय", "activo", "نشط", "actif", "ativo", "активен", "aktiv", "アクティブ"),
+    "suspended": ("uykuda", "休眠", "स्लीप में", "suspendido", "في وضع السكون", "en veille", "suspenso", "в режиме сна", "im Ruhezustand", "スリープ中"),
+    "suspending": ("uykuya geçiyor", "正在休眠", "स्लीप में जा रहा है", "suspendiéndose", "يدخل في السكون", "mise en veille", "suspendendo", "переходит в сон", "wechselt in den Ruhezustand", "スリープへ移行中"),
+    "resuming": ("uyanıyor", "正在唤醒", "जाग रहा है", "reanudándose", "يستيقظ", "réveil en cours", "retomando", "пробуждается", "wird aufgeweckt", "復帰中"),
+    "unsupported": ("desteklenmiyor", "不支持", "समर्थित नहीं", "no compatible", "غير مدعوم", "non pris en charge", "sem suporte", "не поддерживается", "nicht unterstützt", "非対応"),
+    "removable": ("çıkarılabilir", "可移动", "हटाने योग्य", "extraíble", "قابل للإزالة", "amovible", "removível", "съёмный", "wechselbar", "リムーバブル"),
+    "package ({owner})": ("paket ({owner})", "软件包（{owner}）", "पैकेज ({owner})", "paquete ({owner})", "حزمة ({owner})", "paquet ({owner})", "pacote ({owner})", "пакет ({owner})", "Paket ({owner})", "パッケージ（{owner}）"),
+    "per-key ({layout})": ("tuş başına ({layout})", "逐键（{layout}）", "हर कुंजी अलग ({layout})", "por tecla ({layout})", "لكل مفتاح ({layout})", "par touche ({layout})", "por tecla ({layout})", "по клавишам ({layout})", "pro Taste ({layout})", "キーごと（{layout}）"),
+    "{n} attributes": ("{n} öznitelik", "{n} 个属性", "{n} एट्रिब्यूट", "{n} atributos", "{n} سمات", "{n} attributs", "{n} atributos", "атрибутов: {n}", "{n} Attribute", "{n} 個の属性"),
+    "Newest": ("En yeni", "最新", "सबसे नया", "Más reciente", "الأحدث", "La plus récente", "Mais recente", "Самая новая", "Neueste", "最新"),
+    "Updates and files": ("Güncellemeler ve dosyalar", "更新与文件", "अपडेट और फ़ाइलें", "Actualizaciones y archivos", "التحديثات والملفات", "Mises à jour et fichiers", "Atualizações e arquivos", "Обновления и файлы", "Updates und Dateien", "アップデートとファイル"),
+    "Updates and files…": ("Güncellemeler ve dosyalar…", "更新与文件…", "अपडेट और फ़ाइलें…", "Actualizaciones y archivos…", "التحديثات والملفات…", "Mises à jour et fichiers…", "Atualizações e arquivos…", "Обновления и файлы…", "Updates und Dateien…", "アップデートとファイル…"),
+    "BIOS updates": ("BIOS güncellemeleri", "BIOS 更新", "BIOS अपडेट", "Actualizaciones de BIOS", "تحديثات BIOS", "Mises à jour du BIOS", "Atualizações de BIOS", "Обновления BIOS", "BIOS-Updates", "BIOS アップデート"),
+    "Installed build {build}": ("Kurulu sürüm {build}", "已安装版本 {build}", "इंस्टॉल बिल्ड {build}", "Versión instalada {build}", "الإصدار المثبت {build}", "Version installée {build}", "Versão instalada {build}", "Установлена версия {build}", "Installierte Version {build}", "インストール済みのビルド {build}"),
+    "Up to date": ("Güncel", "已是最新", "अप टू डेट", "Actualizado", "محدّث", "À jour", "Atualizado", "Актуально", "Aktuell", "最新"),
+    "Update available": ("Güncelleme var", "有可用更新", "अपडेट उपलब्ध", "Actualización disponible", "يتوفر تحديث", "Mise à jour disponible", "Atualização disponível", "Есть обновление", "Update verfügbar", "アップデートあり"),
+    "Cannot check": ("Denetlenemiyor", "无法检查", "जाँच नहीं हो सकती", "No se puede comprobar", "يتعذّر التحقق", "Vérification impossible", "Não é possível verificar", "Проверить нельзя", "Nicht prüfbar", "確認できません"),
+    "Older than installed": ("Kurulu olandan eski", "比已安装版本旧", "इंस्टॉल वाले से पुराना", "Más antigua que la instalada", "أقدم من المثبت", "Plus ancienne que celle installée", "Mais antiga que a instalada", "Старше установленной", "Älter als installiert", "インストール済みより古い"),
+    "Download": ("İndir", "下载", "डाउनलोड करें", "Descargar", "تنزيل", "Télécharger", "Baixar", "Скачать", "Herunterladen", "ダウンロード"),
+    "Copy checksum": ("Sağlama toplamını kopyala", "复制校验和", "चेकसम कॉपी करें", "Copiar suma de comprobación", "نسخ المجموع الاختباري", "Copier la somme de contrôle", "Copiar soma de verificação", "Копировать контрольную сумму", "Prüfsumme kopieren", "チェックサムをコピー"),
+    "Checked {time}": ("Denetlendi: {time}", "检查时间：{time}", "जाँचा गया: {time}", "Comprobado: {time}", "تم التحقق: {time}", "Vérifié : {time}", "Verificado: {time}", "Проверено: {time}", "Geprüft: {time}", "確認日時: {time}"),
+    "Checking ASUS…": ("ASUS denetleniyor…", "正在查询 ASUS…", "ASUS से जाँच हो रही है…", "Consultando a ASUS…", "جارٍ التحقق من ASUS…", "Interrogation d'ASUS…", "Consultando a ASUS…", "Запрос к ASUS…", "ASUS wird abgefragt…", "ASUS を確認中…"),
+    "Could not reach ASUS: {error}": ("ASUS'a ulaşılamadı: {error}", "无法连接 ASUS：{error}", "ASUS तक नहीं पहुँच सके: {error}", "No se pudo contactar con ASUS: {error}", "تعذّر الوصول إلى ASUS: {error}", "Impossible de joindre ASUS : {error}", "Não foi possível acessar a ASUS: {error}", "Не удалось связаться с ASUS: {error}", "ASUS nicht erreichbar: {error}", "ASUS に接続できませんでした: {error}"),
+    "No BIOS list was found for this model.": ("Bu model için BIOS listesi bulunamadı.", "未找到此型号的 BIOS 列表。", "इस मॉडल के लिए BIOS सूची नहीं मिली।", "No se encontró una lista de BIOS para este modelo.", "لم يتم العثور على قائمة BIOS لهذا الطراز.", "Aucune liste de BIOS trouvée pour ce modèle.", "Nenhuma lista de BIOS foi encontrada para este modelo.", "Список BIOS для этой модели не найден.", "Für dieses Modell wurde keine BIOS-Liste gefunden.", "このモデルの BIOS 一覧が見つかりませんでした。"),
+    "Only the model code is sent to rog.asus.com, when you open or refresh this list.": (
+        "Yalnızca model kodu, bu listeyi açtığınızda ya da yenilediğinizde rog.asus.com'a gönderilir.",
+        "仅在您打开或刷新此列表时，才会将型号代码发送到 rog.asus.com。",
+        "यह सूची खोलने या रीफ़्रेश करने पर केवल मॉडल कोड rog.asus.com को भेजा जाता है।",
+        "Solo se envía el código de modelo a rog.asus.com, al abrir o actualizar esta lista.",
+        "يُرسل رمز الطراز فقط إلى rog.asus.com عند فتح هذه القائمة أو تحديثها.",
+        "Seul le code du modèle est envoyé à rog.asus.com, quand vous ouvrez ou actualisez cette liste.",
+        "Só o código do modelo é enviado para rog.asus.com, quando você abre ou atualiza esta lista.",
+        "На rog.asus.com отправляется только код модели, когда вы открываете или обновляете этот список.",
+        "Nur der Modellcode wird an rog.asus.com gesendet, wenn Sie diese Liste öffnen oder aktualisieren.",
+        "この一覧を開くか更新したときに、モデルコードだけが rog.asus.com に送信されます。"),
+    "Boreas never installs a BIOS. Use AC power, do not interrupt the update, and follow ASUS's EZ Flash steps.": (
+        "Boreas hiçbir zaman BIOS kurmaz. Prize takılı olun, güncellemeyi yarıda kesmeyin ve ASUS'un EZ Flash adımlarını izleyin.",
+        "Boreas 从不安装 BIOS。请接通电源，不要中断更新，并按照 ASUS 的 EZ Flash 步骤操作。",
+        "Boreas कभी BIOS इंस्टॉल नहीं करता। चार्जर लगाकर रखें, अपडेट बीच में न रोकें और ASUS के EZ Flash चरणों का पालन करें।",
+        "Boreas nunca instala una BIOS. Use el cargador, no interrumpa la actualización y siga los pasos de EZ Flash de ASUS.",
+        "لا يثبّت Boreas أي BIOS أبدًا. صِل الشاحن، ولا تقاطع التحديث، واتبع خطوات EZ Flash من ASUS.",
+        "Boreas n'installe jamais de BIOS. Branchez le secteur, n'interrompez pas la mise à jour et suivez les étapes EZ Flash d'ASUS.",
+        "O Boreas nunca instala uma BIOS. Use a tomada, não interrompa a atualização e siga os passos do EZ Flash da ASUS.",
+        "Boreas никогда не устанавливает BIOS. Подключите зарядное устройство, не прерывайте обновление и следуйте шагам ASUS EZ Flash.",
+        "Boreas installiert nie ein BIOS. Nutzen Sie Netzstrom, unterbrechen Sie das Update nicht und folgen Sie den EZ-Flash-Schritten von ASUS.",
+        "Boreas が BIOS をインストールすることはありません。AC 電源につなぎ、更新を中断せず、ASUS の EZ Flash の手順に従ってください。"),
+    "All downloads on the ASUS support page": ("ASUS destek sayfasındaki tüm indirmeler", "ASUS 支持页面上的所有下载", "ASUS सपोर्ट पेज पर सभी डाउनलोड", "Todas las descargas en la página de soporte de ASUS", "كل التنزيلات في صفحة دعم ASUS", "Tous les téléchargements sur la page d'assistance ASUS", "Todos os downloads na página de suporte da ASUS", "Все загрузки на странице поддержки ASUS", "Alle Downloads auf der ASUS-Supportseite", "ASUS サポートページのすべてのダウンロード"),
+    "Keyboard firmware": ("Klavye ürün yazılımı", "键盘固件", "कीबोर्ड फ़र्मवेयर", "Firmware del teclado", "برنامج ثابت للوحة المفاتيح", "Firmware du clavier", "Firmware do teclado", "Прошивка клавиатуры", "Tastatur-Firmware", "キーボードのファームウェア"),
+    "Boreas updates": ("Boreas güncellemeleri", "Boreas 更新", "Boreas अपडेट", "Actualizaciones de Boreas", "تحديثات Boreas", "Mises à jour de Boreas", "Atualizações do Boreas", "Обновления Boreas", "Boreas-Updates", "Boreas のアップデート"),
+    "Receive beta versions": ("Beta sürümlerini al", "接收测试版", "बीटा संस्करण पाएँ", "Recibir versiones beta", "تلقي الإصدارات التجريبية", "Recevoir les versions bêta", "Receber versões beta", "Получать бета-версии", "Beta-Versionen erhalten", "ベータ版を受け取る"),
+    "Betas are test builds and can have bugs. They install like normal updates.": (
+        "Beta sürümleri deneme yapılarıdır ve hata içerebilir. Normal güncellemeler gibi kurulur.",
+        "测试版是试用版本，可能存在错误。它们的安装方式与普通更新相同。",
+        "बीटा परीक्षण बिल्ड हैं और इनमें बग हो सकते हैं। ये सामान्य अपडेट की तरह इंस्टॉल होते हैं।",
+        "Las beta son versiones de prueba y pueden tener errores. Se instalan como las actualizaciones normales.",
+        "الإصدارات التجريبية نسخ اختبار وقد تحتوي على أخطاء. تُثبَّت مثل التحديثات العادية.",
+        "Les bêtas sont des versions de test et peuvent contenir des bugs. Elles s'installent comme les mises à jour normales.",
+        "As betas são versões de teste e podem ter erros. Elas são instaladas como atualizações normais.",
+        "Бета-версии предназначены для тестирования и могут содержать ошибки. Они устанавливаются как обычные обновления.",
+        "Betas sind Testversionen und können Fehler enthalten. Sie werden wie normale Updates installiert.",
+        "ベータ版はテスト用のビルドで、不具合がある場合があります。通常のアップデートと同じようにインストールされます。"),
+    "Updated by your package manager ({owner}).": ("Paket yöneticiniz ({owner}) tarafından güncellenir.", "由您的软件包管理器（{owner}）更新。", "आपके पैकेज मैनेजर ({owner}) से अपडेट होता है।", "Lo actualiza su gestor de paquetes ({owner}).", "يحدّثه مدير الحزم لديك ({owner}).", "Mis à jour par votre gestionnaire de paquets ({owner}).", "Atualizado pelo seu gerenciador de pacotes ({owner}).", "Обновляется менеджером пакетов ({owner}).", "Wird von Ihrer Paketverwaltung ({owner}) aktualisiert.", "パッケージマネージャー（{owner}）で更新されます。"),
+    "{version} (beta)": ("{version} (beta)", "{version}（测试版）", "{version} (बीटा)", "{version} (beta)", "{version} (تجريبي)", "{version} (bêta)", "{version} (beta)", "{version} (бета)", "{version} (Beta)", "{version}（ベータ）"),
+    "System files": ("Sistem dosyaları", "系统文件", "सिस्टम फ़ाइलें", "Archivos del sistema", "ملفات النظام", "Fichiers système", "Arquivos do sistema", "Системные файлы", "Systemdateien", "システムファイル"),
+    "Recheck": ("Yeniden denetle", "重新检查", "फिर से जाँचें", "Volver a comprobar", "إعادة التحقق", "Revérifier", "Verificar de novo", "Проверить снова", "Erneut prüfen", "再確認"),
+    "All files are in place.": ("Tüm dosyalar yerinde.", "所有文件均已就位。", "सभी फ़ाइलें अपनी जगह पर हैं।", "Todos los archivos están en su sitio.", "كل الملفات في مكانها.", "Tous les fichiers sont en place.", "Todos os arquivos estão no lugar.", "Все файлы на месте.", "Alle Dateien sind vorhanden.", "すべてのファイルがそろっています。"),
+    "Program files": ("Program dosyaları", "程序文件", "प्रोग्राम फ़ाइलें", "Archivos del programa", "ملفات البرنامج", "Fichiers du programme", "Arquivos do programa", "Файлы программы", "Programmdateien", "プログラムファイル"),
+    "Update helper": ("Güncelleme yardımcısı", "更新助手", "अपडेट सहायक", "Asistente de actualización", "مساعد التحديث", "Assistant de mise à jour", "Assistente de atualização", "Помощник обновления", "Update-Hilfsprogramm", "アップデートヘルパー"),
+    "Commands": ("Komutlar", "命令", "कमांड", "Comandos", "الأوامر", "Commandes", "Comandos", "Команды", "Befehle", "コマンド"),
+    "Service": ("Servis", "服务", "सेवा", "Servicio", "الخدمة", "Service", "Serviço", "Служба", "Dienst", "サービス"),
+    "Running service version": ("Çalışan servis sürümü", "正在运行的服务版本", "चल रही सेवा का संस्करण", "Versión del servicio en ejecución", "إصدار الخدمة العاملة", "Version du service en cours", "Versão do serviço em execução", "Версия запущенной службы", "Version des laufenden Dienstes", "実行中のサービスのバージョン"),
+    "Sleep hook": ("Uyku kancası", "睡眠钩子", "स्लीप हुक", "Gancho de suspensión", "خطاف السكون", "Script de mise en veille", "Gancho de suspensão", "Обработчик сна", "Ruhezustand-Hook", "スリープフック"),
+    "Desktop entry and icon": ("Masaüstü girdisi ve simge", "桌面项和图标", "डेस्कटॉप एंट्री और आइकन", "Entrada de escritorio e icono", "مدخل سطح المكتب والأيقونة", "Entrée de bureau et icône", "Atalho e ícone", "Ярлык и значок", "Desktop-Eintrag und Symbol", "デスクトップエントリとアイコン"),
+    "Settings file": ("Ayar dosyası", "设置文件", "सेटिंग फ़ाइल", "Archivo de ajustes", "ملف الإعدادات", "Fichier de réglages", "Arquivo de configurações", "Файл настроек", "Einstellungsdatei", "設定ファイル"),
+    "Hand-over of the laptop controls": ("Dizüstü denetimlerinin devri", "笔记本控制权移交", "लैपटॉप नियंत्रण का हस्तांतरण", "Traspaso del control del portátil", "تسليم التحكم في الحاسوب المحمول", "Passage du contrôle du portable", "Transferência do controle do notebook", "Передача управления ноутбуком", "Übergabe der Laptop-Steuerung", "ノート PC の制御の引き継ぎ"),
+    "CPU temperature module": ("İşlemci sıcaklık modülü", "CPU 温度模块", "CPU तापमान मॉड्यूल", "Módulo de temperatura de la CPU", "وحدة حرارة المعالج", "Module de température du processeur", "Módulo de temperatura da CPU", "Модуль температуры процессора", "CPU-Temperaturmodul", "CPU 温度モジュール"),
+    "Leftovers": ("Artık dosyalar", "残留文件", "बचे हुए फ़ाइलें", "Restos", "ملفات متبقية", "Restes", "Sobras", "Остатки", "Überbleibsel", "残りのファイル"),
+    "Missing": ("Eksik", "缺失", "मौजूद नहीं", "Falta", "مفقود", "Manquant", "Ausente", "Отсутствует", "Fehlt", "見つかりません"),
+    "Different version": ("Farklı sürüm", "版本不同", "अलग संस्करण", "Versión distinta", "إصدار مختلف", "Version différente", "Versão diferente", "Другая версия", "Andere Version", "バージョンが異なります"),
+    "Not used any more, can be removed": ("Artık kullanılmıyor, silinebilir", "已不再使用，可以删除", "अब उपयोग में नहीं, हटाया जा सकता है", "Ya no se usa, se puede eliminar", "لم يعد مستخدمًا، ويمكن حذفه", "N'est plus utilisé, peut être supprimé", "Não é mais usado, pode ser removido", "Больше не используется, можно удалить", "Wird nicht mehr verwendet, kann entfernt werden", "使われなくなりました。削除できます"),
+    "Files can be changed by a normal user": ("Dosyalar normal bir kullanıcı tarafından değiştirilebiliyor", "普通用户可以修改这些文件", "सामान्य उपयोगकर्ता फ़ाइलें बदल सकता है", "Un usuario normal puede modificar los archivos", "يمكن لمستخدم عادي تغيير الملفات", "Un utilisateur normal peut modifier les fichiers", "Um usuário comum pode alterar os arquivos", "Обычный пользователь может изменить файлы", "Ein normaler Benutzer kann die Dateien ändern", "一般ユーザーがファイルを変更できます"),
+    "Restart the service to use the new version": ("Yeni sürümü kullanmak için servisi yeniden başlatın", "重启服务以使用新版本", "नया संस्करण इस्तेमाल करने के लिए सेवा फिर से शुरू करें", "Reinicie el servicio para usar la nueva versión", "أعد تشغيل الخدمة لاستخدام الإصدار الجديد", "Redémarrez le service pour utiliser la nouvelle version", "Reinicie o serviço para usar a nova versão", "Перезапустите службу, чтобы использовать новую версию", "Starten Sie den Dienst neu, um die neue Version zu verwenden", "新しいバージョンを使うにはサービスを再起動してください"),
+    "The service is not reachable": ("Servise ulaşılamıyor", "无法连接服务", "सेवा तक नहीं पहुँचा जा सकता", "No se puede contactar con el servicio", "يتعذّر الوصول إلى الخدمة", "Le service est injoignable", "Não é possível acessar o serviço", "Служба недоступна", "Der Dienst ist nicht erreichbar", "サービスに接続できません"),
+    "To repair, run sudo ./install.sh in the Boreas folder. Package installs: reinstall the package.": (
+        "Onarmak için Boreas klasöründe sudo ./install.sh çalıştırın. Paketle kurulduysa paketi yeniden kurun.",
+        "如需修复，请在 Boreas 文件夹中运行 sudo ./install.sh。通过软件包安装的：请重新安装软件包。",
+        "ठीक करने के लिए Boreas फ़ोल्डर में sudo ./install.sh चलाएँ। पैकेज से इंस्टॉल किया है तो पैकेज फिर से इंस्टॉल करें।",
+        "Para reparar, ejecute sudo ./install.sh en la carpeta de Boreas. Si se instaló con un paquete: reinstale el paquete.",
+        "للإصلاح، شغّل sudo ./install.sh في مجلد Boreas. إذا ثُبّت كحزمة: أعد تثبيت الحزمة.",
+        "Pour réparer, lancez sudo ./install.sh dans le dossier de Boreas. Installation par paquet : réinstallez le paquet.",
+        "Para reparar, execute sudo ./install.sh na pasta do Boreas. Instalações por pacote: reinstale o pacote.",
+        "Для исправления запустите sudo ./install.sh в папке Boreas. Если установлено пакетом: переустановите пакет.",
+        "Zum Reparieren führen Sie sudo ./install.sh im Boreas-Ordner aus. Bei Paketinstallationen: Paket neu installieren.",
+        "修復するには、Boreas のフォルダーで sudo ./install.sh を実行してください。パッケージでインストールした場合は、パッケージを再インストールしてください。"),
+    "Installed by a package: {owner}": ("Paketle kurulmuş: {owner}", "通过软件包安装：{owner}", "पैकेज से इंस्टॉल: {owner}", "Instalado con un paquete: {owner}", "مثبّت كحزمة: {owner}", "Installé par un paquet : {owner}", "Instalado por um pacote: {owner}", "Установлено пакетом: {owner}", "Als Paket installiert: {owner}", "パッケージでインストール: {owner}"),
+    "Installed with install.sh": ("install.sh ile kurulmuş", "通过 install.sh 安装", "install.sh से इंस्टॉल", "Instalado con install.sh", "مثبّت عبر install.sh", "Installé avec install.sh", "Instalado com install.sh", "Установлено через install.sh", "Mit install.sh installiert", "install.sh でインストール"),
+    "Virtual microphone": (
+        "Sanal mikrofon", "虚拟麦克风", "वर्चुअल माइक्रोफ़ोन", "Micrófono virtual", "ميكروفون افتراضي", "Microphone virtuel", "Microfone virtual", "Виртуальный микрофон", "Virtuelles Mikrofon", "仮想マイク"),
+    "Input": (
+        "Giriş", "输入", "इनपुट", "Entrada", "الإدخال", "Entrée", "Entrada", "Вход", "Eingang", "入力"),
+    "Noise suppression": (
+        "Gürültü engelleme", "降噪", "शोर दमन", "Supresión de ruido", "كتم الضوضاء", "Suppression du bruit", "Supressão de ruído", "Шумоподавление", "Rauschunterdrückung", "ノイズ抑制"),
+    "Strength": (
+        "Güç", "强度", "तीव्रता", "Intensidad", "الشدة", "Intensité", "Intensidade", "Сила", "Stärke", "強さ"),
+    "Equalizer": (
+        "Ekolayzır", "均衡器", "इक्वलाइज़र", "Ecualizador", "معادل الصوت", "Égaliseur", "Equalizador", "Эквалайзер", "Equalizer", "イコライザー"),
+    "Preset": (
+        "Hazır ayar", "预设", "प्रीसेट", "Preajuste", "إعداد مسبق", "Préréglage", "Predefinição", "Пресет", "Voreinstellung", "プリセット"),
+    "Flat": (
+        "Düz", "平直", "सपाट", "Plano", "مسطح", "Plat", "Plano", "Ровный", "Neutral", "フラット"),
+    "Voice": (
+        "Ses", "人声", "आवाज़", "Voz", "صوت", "Voix", "Voz", "Голос", "Stimme", "声"),
+    "Bright": (
+        "Parlak", "明亮", "चमकीला", "Brillante", "ساطع", "Brillant", "Brilhante", "Яркий", "Hell", "明るい"),
+    "Warm": (
+        "Sıcak", "温暖", "गर्म", "Cálido", "دافئ", "Chaud", "Quente", "Тёплый", "Warm", "暖かい"),
+    "Bass cut": (
+        "Bas kes", "削减低音", "बास कटौती", "Corte de graves", "خفض الجهير", "Coupe-bas", "Corte de graves", "Срез низких", "Bassabsenkung", "低音カット"),
+    "Custom": (
+        "Özel", "自定义", "कस्टम", "Personalizado", "مخصص", "Personnalisé", "Personalizado", "Своя", "Benutzerdefiniert", "カスタム"),
+    "Echo": (
+        "Yankı", "回声", "इको", "Eco", "صدى", "Écho", "Eco", "Эхо", "Echo", "エコー"),
+    "Delay": (
+        "Gecikme", "延迟", "विलंब", "Retardo", "التأخير", "Délai", "Atraso", "Задержка", "Verzögerung", "ディレイ"),
+    "Mix": (
+        "Karışım", "混合", "मिश्रण", "Mezcla", "المزج", "Mélange", "Mistura", "Смешивание", "Mischung", "ミックス"),
+    "Reverb": (
+        "Yankılanma", "混响", "रिवर्ब", "Reverberación", "صدى الغرفة", "Réverbération", "Reverberação", "Реверберация", "Hall", "リバーブ"),
+    "Voice pitch": (
+        "Ses perdesi", "音调", "आवाज़ की पिच", "Tono de voz", "طبقة الصوت", "Hauteur de la voix", "Tom de voz", "Высота голоса", "Stimmhöhe", "声の高さ"),
+    "Output gain": (
+        "Çıkış kazancı", "输出增益", "आउटपुट गेन", "Ganancia de salida", "كسب الإخراج", "Gain de sortie", "Ganho de saída", "Усиление выхода", "Ausgangspegel", "出力ゲイン"),
+    "Listen": (
+        "Dinle", "监听", "सुनें", "Escuchar", "استماع", "Écouter", "Ouvir", "Прослушать", "Anhören", "聴く"),
+    "Running as Boreas Microphone": (
+        "Boreas Mikrofonu olarak çalışıyor", "正在作为 Boreas 麦克风运行", "Boreas माइक्रोफ़ोन के रूप में चल रहा है", "Funcionando como Micrófono de Boreas", "يعمل باسم ميكروفون Boreas", "Actif en tant que Microphone Boreas", "Em execução como Microfone do Boreas", "Работает как микрофон Boreas", "Läuft als Boreas-Mikrofon", "Boreas マイクとして動作中"),
+    "Stopped": (
+        "Durdu", "已停止", "रुका हुआ", "Detenido", "متوقف", "Arrêté", "Parado", "Остановлен", "Gestoppt", "停止中"),
+    "Plugin not installed: {name}": (
+        "Eklenti kurulu değil: {name}", "未安装插件：{name}", "प्लगइन इंस्टॉल नहीं है: {name}", "Complemento no instalado: {name}", "الإضافة غير مثبتة: {name}", "Plugin non installé : {name}", "Plugin não instalado: {name}", "Плагин не установлен: {name}", "Plugin nicht installiert: {name}", "プラグイン未インストール: {name}"),
+    "Wear headphones to avoid feedback": (
+        "Geri besleme olmaması için kulaklık takın", "请佩戴耳机以避免啸叫", "फ़ीडबैक से बचने के लिए हेडफ़ोन लगाएँ", "Usa auriculares para evitar el acople", "ارتدِ سماعات الرأس لتجنب الصفير", "Portez un casque pour éviter le larsen", "Use fones de ouvido para evitar microfonia", "Наденьте наушники, чтобы избежать обратной связи", "Kopfhörer tragen, um Rückkopplung zu vermeiden", "ハウリングを防ぐためヘッドホンを使用してください"),
+    "The microphone restarts when the chain changes": (
+        "Zincir değişince mikrofon yeniden başlar", "效果链改变时麦克风会重新启动", "चेन बदलने पर माइक्रोफ़ोन फिर से शुरू होता है", "El micrófono se reinicia cuando cambia la cadena", "يُعاد تشغيل الميكروفون عند تغيير السلسلة", "Le microphone redémarre quand la chaîne change", "O microfone reinicia quando a cadeia muda", "Микрофон перезапускается при изменении цепочки", "Das Mikrofon startet neu, wenn sich die Kette ändert", "チェーンを変更するとマイクが再起動します"),
+    "Could not start the audio chain": (
+        "Ses zinciri başlatılamadı", "无法启动音频链", "ऑडियो चेन शुरू नहीं हो सकी", "No se pudo iniciar la cadena de audio", "تعذّر تشغيل سلسلة الصوت", "Impossible de démarrer la chaîne audio", "Não foi possível iniciar a cadeia de áudio", "Не удалось запустить аудиоцепочку", "Die Audiokette konnte nicht gestartet werden", "オーディオチェーンを開始できませんでした"),
+    "Settings...": (
+        "Ayarlar…", "设置…", "सेटिंग्स…", "Ajustes…", "الإعدادات…", "Paramètres…", "Configurações…", "Настройки…", "Einstellungen…", "設定…"),
+    "Reset": (
+        "Sıfırla", "重置", "रीसेट करें", "Restablecer", "إعادة الضبط", "Réinitialiser", "Redefinir", "Сбросить", "Zurücksetzen", "リセット"),
+    # "Test" (the microphone window's Test button) is shared with dictation; its entry is below.
+    # mode command, limit rewrite, firmware profile, energy preference, CPU threads
+    "Run when this mode starts": (
+        "Bu mod başlayınca çalıştır", "进入此模式时运行", "यह मोड शुरू होने पर चलाएँ", "Ejecutar al iniciar este modo",
+        "تشغيل عند بدء هذا الوضع", "Exécuter au démarrage de ce mode", "Executar ao iniciar este modo",
+        "Запускать при включении режима", "Beim Start dieses Modus ausführen", "このモードの開始時に実行"),
+    "Shell command, optional": (
+        "Kabuk komutu, isteğe bağlı", "Shell 命令（可选）", "शेल कमांड, वैकल्पिक", "Comando de shell, opcional",
+        "أمر صدفة، اختياري", "Commande shell, facultative", "Comando de shell, opcional",
+        "Команда оболочки, необязательно", "Shell-Befehl, optional", "シェルコマンド（任意）"),
+    "Runs as your user with /bin/sh -c each time Boreas switches to this mode, including a switch by the charger, a key or a game. It needs the Boreas window or tray icon to be running. BOREAS_MODE holds the mode number.": (
+        "Boreas bu moda her geçtiğinde, şarj, tuş ya da oyun yüzünden olsa bile, kullanıcınız olarak /bin/sh -c ile çalışır. Boreas penceresinin ya da tepsi simgesinin açık olması gerekir. BOREAS_MODE mod numarasını taşır.",
+        "每次 Boreas 切换到此模式时（包括由充电器、按键或游戏触发的切换），以您的用户身份通过 /bin/sh -c 运行。需要 Boreas 窗口或托盘图标正在运行。BOREAS_MODE 包含模式编号。",
+        "हर बार जब Boreas इस मोड पर जाता है, चार्जर, कुंजी या गेम के कारण भी, यह आपके उपयोगकर्ता के रूप में /bin/sh -c से चलता है। इसके लिए Boreas विंडो या ट्रे आइकन चालू होना चाहिए। BOREAS_MODE में मोड संख्या होती है।",
+        "Se ejecuta como tu usuario con /bin/sh -c cada vez que Boreas cambia a este modo, también cuando el cambio lo provoca el cargador, una tecla o un juego. Requiere que la ventana o el icono de bandeja de Boreas estén en marcha. BOREAS_MODE contiene el número del modo.",
+        "يُشغَّل باسم مستخدمك عبر /bin/sh -c في كل مرة ينتقل فيها Boreas إلى هذا الوضع، بما في ذلك الانتقال بسبب الشاحن أو مفتاح أو لعبة. يتطلب أن تكون نافذة Boreas أو أيقونة شريط النظام قيد التشغيل. يحمل BOREAS_MODE رقم الوضع.",
+        "S'exécute sous votre utilisateur avec /bin/sh -c chaque fois que Boreas passe à ce mode, y compris lors d'un changement dû au chargeur, à une touche ou à un jeu. La fenêtre ou l'icône de la barre système de Boreas doit être ouverte. BOREAS_MODE contient le numéro du mode.",
+        "É executado como seu usuário com /bin/sh -c sempre que o Boreas muda para este modo, inclusive quando a mudança vem do carregador, de uma tecla ou de um jogo. A janela ou o ícone da bandeja do Boreas precisa estar em execução. BOREAS_MODE contém o número do modo.",
+        "Выполняется от имени вашего пользователя через /bin/sh -c каждый раз, когда Boreas переключается на этот режим, в том числе из-за зарядного устройства, клавиши или игры. Окно Boreas или значок в трее должны быть запущены. BOREAS_MODE содержит номер режима.",
+        "Läuft als Ihr Benutzer mit /bin/sh -c, jedes Mal wenn Boreas in diesen Modus wechselt, auch bei einem Wechsel durch das Netzteil, eine Taste oder ein Spiel. Das Boreas-Fenster oder das Tray-Symbol muss laufen. BOREAS_MODE enthält die Modusnummer.",
+        "Boreas がこのモードに切り替わるたびに（充電器、キー、ゲームによる切り替えを含む）、あなたのユーザーとして /bin/sh -c で実行されます。Boreas のウィンドウまたはトレイアイコンが起動している必要があります。BOREAS_MODE にはモード番号が入ります。"),
+    "Rewrite power and fan limits": (
+        "Güç ve fan sınırlarını yeniden yaz", "重新写入功耗和风扇限制", "पावर और फ़ैन सीमाएँ फिर से लिखें",
+        "Reescribir límites de energía y ventilador", "إعادة كتابة حدود الطاقة والمروحة",
+        "Réécrire les limites de puissance et de ventilation", "Regravar limites de energia e ventoinha",
+        "Перезаписывать лимиты мощности и вентиляторов", "Leistungs- und Lüftergrenzen neu schreiben",
+        "電力とファンの制限を再書き込み"),
+    "Checks the saved power limits and fan curves at this interval and writes them again only if the firmware has changed them. Use it if the BIOS overrides your limits.": (
+        "Kayıtlı güç sınırlarını ve fan eğrilerini bu aralıkta denetler; yalnızca üretici yazılımı değiştirmişse yeniden yazar. BIOS sınırlarınızı eziyorsa kullanın.",
+        "按此间隔检查已保存的功耗限制和风扇曲线，仅当固件更改了它们时才重新写入。如果 BIOS 覆盖了您的限制，请使用此选项。",
+        "इस अंतराल पर सहेजी गई पावर सीमाएँ और फ़ैन कर्व जाँचता है और केवल तभी फिर से लिखता है जब फ़र्मवेयर ने उन्हें बदला हो। अगर BIOS आपकी सीमाएँ बदल देता है तो इसका उपयोग करें।",
+        "Comprueba con este intervalo los límites de energía y las curvas de ventilador guardados y solo los vuelve a escribir si el firmware los ha cambiado. Úsalo si la BIOS sobrescribe tus límites.",
+        "يفحص حدود الطاقة ومنحنيات المروحة المحفوظة بهذا الفاصل الزمني ويعيد كتابتها فقط إذا غيّرها البرنامج الثابت. استخدمه إذا كان BIOS يتجاوز حدودك.",
+        "Vérifie à cet intervalle les limites de puissance et les courbes de ventilation enregistrées, et les réécrit seulement si le firmware les a modifiées. À utiliser si le BIOS écrase vos limites.",
+        "Verifica neste intervalo os limites de energia e as curvas de ventoinha salvos e só os grava de novo se o firmware os tiver alterado. Use se a BIOS sobrescrever seus limites.",
+        "С этим интервалом проверяет сохранённые лимиты мощности и кривые вентиляторов и записывает их заново, только если прошивка их изменила. Используйте, если BIOS перезаписывает ваши лимиты.",
+        "Prüft in diesem Abstand die gespeicherten Leistungsgrenzen und Lüfterkurven und schreibt sie nur dann neu, wenn die Firmware sie geändert hat. Nutzen Sie dies, wenn das BIOS Ihre Grenzen überschreibt.",
+        "この間隔で保存済みの電力制限とファンカーブを確認し、ファームウェアが変更した場合にのみ再書き込みします。BIOS が制限を上書きする場合に使用してください。"),
+    "Every 10 seconds": (
+        "Her 10 saniyede", "每 10 秒", "हर 10 सेकंड", "Cada 10 segundos", "كل 10 ثوانٍ",
+        "Toutes les 10 secondes", "A cada 10 segundos", "Каждые 10 секунд", "Alle 10 Sekunden", "10 秒ごと"),
+    "Every 30 seconds": (
+        "Her 30 saniyede", "每 30 秒", "हर 30 सेकंड", "Cada 30 segundos", "كل 30 ثانية",
+        "Toutes les 30 secondes", "A cada 30 segundos", "Каждые 30 секунд", "Alle 30 Sekunden", "30 秒ごと"),
+    "Every minute": (
+        "Her dakika", "每分钟", "हर मिनट", "Cada minuto", "كل دقيقة",
+        "Toutes les minutes", "A cada minuto", "Каждую минуту", "Jede Minute", "1 分ごと"),
+    "Every 5 minutes": (
+        "Her 5 dakikada", "每 5 分钟", "हर 5 मिनट", "Cada 5 minutos", "كل 5 دقائق",
+        "Toutes les 5 minutes", "A cada 5 minutos", "Каждые 5 минут", "Alle 5 Minuten", "5 分ごと"),
+    "Every {n} seconds": (
+        "Her {n} saniyede", "每 {n} 秒", "हर {n} सेकंड", "Cada {n} segundos", "كل {n} ثانية",
+        "Toutes les {n} secondes", "A cada {n} segundos", "Каждые {n} с", "Alle {n} Sekunden", "{n} 秒ごと"),
+    "Invalid reapply interval": (
+        "Geçersiz yeniden yazma aralığı", "无效的重新写入间隔", "अमान्य पुनर्लेखन अंतराल",
+        "Intervalo de reescritura no válido", "فاصل إعادة الكتابة غير صالح", "Intervalle de réécriture non valide",
+        "Intervalo de regravação inválido", "Недопустимый интервал перезаписи",
+        "Ungültiges Intervall für das Neuschreiben", "無効な再書き込み間隔"),
+    "Invalid firmware profile: {profile}": (
+        "Geçersiz üretici yazılımı profili: {profile}", "无效的固件配置文件：{profile}", "अमान्य फ़र्मवेयर प्रोफ़ाइल: {profile}",
+        "Perfil de firmware no válido: {profile}", "ملف تعريف برنامج ثابت غير صالح: {profile}",
+        "Profil de firmware non valide : {profile}", "Perfil de firmware inválido: {profile}",
+        "Недопустимый профиль прошивки: {profile}", "Ungültiges Firmware-Profil: {profile}",
+        "無効なファームウェアプロファイル: {profile}"),
+    "Invalid CPU energy preference: {value}": (
+        "Geçersiz CPU enerji tercihi: {value}", "无效的 CPU 能耗偏好：{value}", "अमान्य CPU ऊर्जा प्राथमिकता: {value}",
+        "Preferencia energética de CPU no válida: {value}", "تفضيل طاقة المعالج غير صالح: {value}",
+        "Préférence énergétique du CPU non valide : {value}", "Preferência de energia da CPU inválida: {value}",
+        "Недопустимое энергетическое предпочтение CPU: {value}", "Ungültige CPU-Energiepräferenz: {value}",
+        "無効な CPU エネルギー設定: {value}"),
+    "Active CPU threads": (
+        "Etkin işlemci iş parçacığı", "活动 CPU 线程", "सक्रिय CPU थ्रेड", "Hilos de CPU activos",
+        "خيوط المعالج النشطة", "Threads CPU actifs", "Threads de CPU ativas", "Активные потоки CPU",
+        "Aktive CPU-Threads", "有効な CPU スレッド"),
+    "All": ("Tümü", "全部", "सभी", "Todos", "الكل", "Tous", "Todas", "Все", "Alle", "すべて"),
+    "Turns off the highest-numbered threads while this mode runs, which also removes the SMT threads first. A mode without a limit turns all of them back on. cpu0 always stays on.": (
+        "Bu mod çalışırken en yüksek numaralı iş parçacıklarını kapatır; önce SMT iş parçacıkları gider. Sınırı olmayan bir mod hepsini yeniden açar. cpu0 her zaman açık kalır.",
+        "此模式运行期间关闭编号最高的线程，并且优先移除 SMT 线程。没有限制的模式会重新开启所有线程。cpu0 始终保持开启。",
+        "यह मोड चलते समय सबसे ऊँचे नंबर वाले थ्रेड बंद करता है, और पहले SMT थ्रेड हटाता है। बिना सीमा वाला मोड सभी को फिर से चालू कर देता है। cpu0 हमेशा चालू रहता है।",
+        "Apaga los hilos de número más alto mientras se ejecuta este modo, empezando por los hilos SMT. Un modo sin límite los vuelve a encender todos. cpu0 siempre sigue encendido.",
+        "يوقف الخيوط ذات الأرقام الأعلى أثناء عمل هذا الوضع، بدءًا بخيوط SMT. الوضع الذي لا حد له يعيد تشغيلها كلها. يبقى cpu0 قيد التشغيل دائمًا.",
+        "Désactive les threads de plus haut numéro pendant ce mode, en retirant d'abord les threads SMT. Un mode sans limite les réactive tous. cpu0 reste toujours actif.",
+        "Desliga as threads de número mais alto enquanto este modo roda, removendo primeiro as threads SMT. Um modo sem limite liga todas de novo. cpu0 sempre fica ligada.",
+        "Отключает потоки с наибольшими номерами, пока работает этот режим, начиная с потоков SMT. Режим без ограничения снова включает их все. cpu0 всегда остаётся включённым.",
+        "Schaltet die Threads mit den höchsten Nummern ab, solange dieser Modus läuft, zuerst die SMT-Threads. Ein Modus ohne Grenze schaltet alle wieder ein. cpu0 bleibt immer an.",
+        "このモードの実行中、番号の大きいスレッドから停止し、SMT スレッドを先に外します。制限のないモードはすべてを再び有効にします。cpu0 は常に有効のままです。"),
+    "Could not change the number of CPU threads: {error}": (
+        "İşlemci iş parçacığı sayısı değiştirilemedi: {error}", "无法更改 CPU 线程数：{error}",
+        "CPU थ्रेड की संख्या नहीं बदली जा सकी: {error}", "No se pudo cambiar el número de hilos de CPU: {error}",
+        "تعذّر تغيير عدد خيوط المعالج: {error}", "Impossible de modifier le nombre de threads CPU : {error}",
+        "Não foi possível alterar o número de threads da CPU: {error}", "Не удалось изменить число потоков CPU: {error}",
+        "Anzahl der CPU-Threads konnte nicht geändert werden: {error}", "CPU スレッド数を変更できませんでした: {error}"),
+    "CPU threads must be {lo}..{hi}": (
+        "İşlemci iş parçacığı sayısı {lo}..{hi} olmalı", "CPU 线程数必须为 {lo}..{hi}", "CPU थ्रेड {lo}..{hi} होने चाहिए",
+        "Los hilos de CPU deben ser {lo}..{hi}", "يجب أن يكون عدد خيوط المعالج {lo}..{hi}",
+        "Le nombre de threads CPU doit être {lo}..{hi}", "As threads de CPU devem ser {lo}..{hi}",
+        "Число потоков CPU должно быть {lo}..{hi}", "CPU-Threads müssen {lo}..{hi} sein",
+        "CPU スレッド数は {lo}..{hi} にしてください"),
+    # CPU tuning (SMU limits, Curve Optimizer)
+    'CPU tuning': (
+        'CPU ayarı', 'CPU 调校', 'CPU ट्यूनिंग', 'Ajuste de CPU', 'ضبط المعالج', 'Réglage du CPU', 'Ajuste da CPU', 'Настройка CPU', 'CPU-Tuning', 'CPU チューニング'),
+    'Enable CPU tuning': (
+        'CPU ayarını aç', '启用 CPU 调校', 'CPU ट्यूनिंग चालू करें', 'Activar el ajuste de CPU', 'تفعيل ضبط المعالج', 'Activer le réglage du CPU', 'Ativar o ajuste da CPU', 'Включить настройку CPU', 'CPU-Tuning einschalten', 'CPU チューニングを有効にする'),
+    'Turn off CPU tuning': (
+        'CPU ayarını kapat', '关闭 CPU 调校', 'CPU ट्यूनिंग बंद करें', 'Desactivar el ajuste de CPU', 'إيقاف ضبط المعالج', 'Désactiver le réglage du CPU', 'Desativar o ajuste da CPU', 'Выключить настройку CPU', 'CPU-Tuning ausschalten', 'CPU チューニングをオフにする'),
+    'These values are written to the processor itself and are lost at restart. Wrong values can freeze or restart the system. Continue?': (
+        'Bu değerler doğrudan işlemciye yazılır ve yeniden başlatınca silinir. Yanlış değerler sistemin donmasına ya da yeniden başlamasına yol açabilir. Devam edilsin mi?', '这些值会直接写入处理器，重启后失效。错误的值可能导致系统卡死或重启。要继续吗？', 'ये मान सीधे प्रोसेसर में लिखे जाते हैं और रीस्टार्ट पर मिट जाते हैं। गलत मान सिस्टम को फ़्रीज़ या रीस्टार्ट कर सकते हैं। जारी रखें?', 'Estos valores se escriben en el propio procesador y se pierden al reiniciar. Valores incorrectos pueden congelar o reiniciar el sistema. ¿Continuar?', 'تُكتب هذه القيم في المعالج نفسه وتُفقد عند إعادة التشغيل. قد تؤدي القيم الخاطئة إلى تجمد النظام أو إعادة تشغيله. هل تريد المتابعة؟', 'Ces valeurs sont écrites dans le processeur lui-même et sont perdues au redémarrage. Des valeurs erronées peuvent figer ou redémarrer le système. Continuer ?', 'Estes valores são gravados no próprio processador e se perdem ao reiniciar. Valores errados podem travar ou reiniciar o sistema. Continuar?', 'Эти значения записываются прямо в процессор и сбрасываются при перезагрузке. Неверные значения могут привести к зависанию или перезагрузке системы. Продолжить?', 'Diese Werte werden direkt in den Prozessor geschrieben und gehen beim Neustart verloren. Falsche Werte können das System einfrieren oder neu starten lassen. Fortfahren?', 'これらの値はプロセッサーに直接書き込まれ、再起動すると消えます。誤った値はシステムのフリーズや再起動を招くことがあります。続行しますか？'),
+    'Values left on Default stay as the firmware sets them.': (
+        'Varsayılan bırakılan değerleri ürün yazılımı belirler.', '保留默认的值由固件决定。', 'डिफ़ॉल्ट पर छोड़े गए मान फ़र्मवेयर तय करता है।', 'Los valores en Predeterminado los fija el firmware.', 'القيم المتروكة على الافتراضي يحددها البرنامج الثابت.', 'Les valeurs laissées sur Par défaut sont fixées par le firmware.', 'Os valores deixados em Padrão ficam como o firmware define.', 'Значения «По умолчанию» задаёт прошивка.', 'Auf Standard belassene Werte legt die Firmware fest.', '既定のままの値はファームウェアが決めます。'),
+    'Sustained power (STAPM)': (
+        'Sürekli güç (STAPM)', '持续功率 (STAPM)', 'लगातार पावर (STAPM)', 'Potencia sostenida (STAPM)', 'القدرة المستمرة (STAPM)', 'Puissance soutenue (STAPM)', 'Potência sustentada (STAPM)', 'Длительная мощность (STAPM)', 'Dauerleistung (STAPM)', '持続電力 (STAPM)'),
+    'Slow boost power (slow PPT)': (
+        'Orta süreli güç (yavaş PPT)', '慢速加速功率 (slow PPT)', 'धीमी बूस्ट पावर (slow PPT)', 'Potencia de ráfaga lenta (slow PPT)', 'قدرة التعزيز البطيء (slow PPT)', 'Puissance de boost lent (slow PPT)', 'Potência de boost lento (slow PPT)', 'Мощность медленного буста (slow PPT)', 'Langsame Boost-Leistung (slow PPT)', '低速ブースト電力 (slow PPT)'),
+    'Fast boost power (fast PPT)': (
+        'Kısa süreli güç (hızlı PPT)', '快速加速功率 (fast PPT)', 'तेज़ बूस्ट पावर (fast PPT)', 'Potencia de ráfaga rápida (fast PPT)', 'قدرة التعزيز السريع (fast PPT)', 'Puissance de boost rapide (fast PPT)', 'Potência de boost rápido (fast PPT)', 'Мощность быстрого буста (fast PPT)', 'Schnelle Boost-Leistung (fast PPT)', '高速ブースト電力 (fast PPT)'),
+    'Sustained power time': (
+        'Sürekli güç süresi', '持续功率时间', 'लगातार पावर का समय', 'Tiempo de potencia sostenida', 'مدة القدرة المستمرة', 'Durée de la puissance soutenue', 'Tempo da potência sustentada', 'Время длительной мощности', 'Dauerleistungszeit', '持続電力の時間'),
+    'Slow boost time': (
+        'Orta süreli güç süresi', '慢速加速时间', 'धीमे बूस्ट का समय', 'Tiempo de ráfaga lenta', 'مدة التعزيز البطيء', 'Durée du boost lent', 'Tempo do boost lento', 'Время медленного буста', 'Langsame Boost-Zeit', '低速ブーストの時間'),
+    'Current limit (TDC)': (
+        'Akım sınırı (TDC)', '电流限制 (TDC)', 'करंट सीमा (TDC)', 'Límite de corriente (TDC)', 'حد التيار (TDC)', 'Limite de courant (TDC)', 'Limite de corrente (TDC)', 'Предел тока (TDC)', 'Stromgrenze (TDC)', '電流制限 (TDC)'),
+    'Removing a limit goes back to the firmware value when the mode is applied again.': (
+        'Bir sınırı kaldırınca mod yeniden uygulandığında ürün yazılımının değeri geri gelir.', '移除限制后，再次应用该模式时将恢复固件值。', 'सीमा हटाने पर मोड दोबारा लागू होने पर फ़र्मवेयर का मान वापस आता है।', 'Al quitar un límite, vuelve el valor del firmware cuando se aplica de nuevo el modo.', 'عند إزالة حد يعود البرنامج الثابت إلى قيمته عند تطبيق الوضع مجددًا.', 'Retirer une limite rend la valeur du firmware quand le mode est de nouveau appliqué.', 'Ao remover um limite, o valor do firmware volta quando o modo é aplicado de novo.', 'Убранный предел возвращается к значению прошивки при повторном применении режима.', 'Ein entfernter Grenzwert kehrt zum Firmware-Wert zurück, wenn der Modus erneut angewendet wird.', '制限を外すと、モードを再適用したときにファームウェアの値に戻ります。'),
+    'Applied: {values}': (
+        'Uygulandı: {values}', '已应用：{values}', 'लागू: {values}', 'Aplicado: {values}', 'مُطبَّق: {values}', 'Appliqué : {values}', 'Aplicado: {values}', 'Применено: {values}', 'Angewendet: {values}', '適用済み: {values}'),
+    'Removed values may stay until restart: {values}': (
+        'Kaldırılan değerler yeniden başlatmaya kadar kalabilir: {values}', '已移除的值可能保留到重启：{values}', 'हटाए गए मान रीस्टार्ट तक बने रह सकते हैं: {values}', 'Los valores quitados pueden seguir hasta reiniciar: {values}', 'قد تبقى القيم المُزالة حتى إعادة التشغيل: {values}', "Les valeurs retirées peuvent rester jusqu'au redémarrage : {values}", 'Os valores removidos podem ficar até reiniciar: {values}', 'Убранные значения могут сохраняться до перезагрузки: {values}', 'Entfernte Werte können bis zum Neustart bleiben: {values}', '外した値は再起動まで残ることがあります: {values}'),
+    'CPU tuning is not supported on this device': (
+        'CPU ayarı bu cihazda desteklenmiyor', '此设备不支持 CPU 调校', 'इस डिवाइस पर CPU ट्यूनिंग समर्थित नहीं है', 'El ajuste de CPU no es compatible con este dispositivo', 'ضبط المعالج غير مدعوم على هذا الجهاز', "Le réglage du CPU n'est pas pris en charge sur cet appareil", 'O ajuste da CPU não é compatível com este dispositivo', 'Настройка CPU не поддерживается на этом устройстве', 'CPU-Tuning wird auf diesem Gerät nicht unterstützt', 'このデバイスは CPU チューニングに対応していません'),
+    'CPU tuning is off': (
+        'CPU ayarı kapalı', 'CPU 调校已关闭', 'CPU ट्यूनिंग बंद है', 'El ajuste de CPU está desactivado', 'ضبط المعالج متوقف', 'Le réglage du CPU est désactivé', 'O ajuste da CPU está desativado', 'Настройка CPU выключена', 'CPU-Tuning ist aus', 'CPU チューニングはオフです'),
+    'Power limits must be in order: STAPM ≤ slow PPT ≤ fast PPT': (
+        'Güç sınırları sıralı olmalı: STAPM ≤ yavaş PPT ≤ hızlı PPT', '功率限制必须按顺序：STAPM ≤ slow PPT ≤ fast PPT', 'पावर सीमाएँ क्रम में होनी चाहिए: STAPM ≤ slow PPT ≤ fast PPT', 'Los límites de potencia deben ir en orden: STAPM ≤ slow PPT ≤ fast PPT', 'يجب أن تكون حدود القدرة بالترتيب: STAPM ≤ slow PPT ≤ fast PPT', "Les limites de puissance doivent être dans l'ordre : STAPM ≤ slow PPT ≤ fast PPT", 'Os limites de potência devem estar em ordem: STAPM ≤ slow PPT ≤ fast PPT', 'Пределы мощности должны идти по порядку: STAPM ≤ slow PPT ≤ fast PPT', 'Die Leistungsgrenzen müssen in Reihenfolge sein: STAPM ≤ slow PPT ≤ fast PPT', '電力制限は STAPM ≤ slow PPT ≤ fast PPT の順にしてください'),
+    'The running boreas_smu module is older than this Boreas. Restart the computer; if this stays, update boreas-smu-dkms or run install.sh again': ("Çalışan boreas_smu modülü bu Boreas sürümünden eski. Bilgisayarı yeniden başlatın; uyarı kalırsa boreas-smu-dkms paketini güncelleyin ya da install.sh'yi yeniden çalıştırın", '正在运行的 boreas_smu 模块比此 Boreas 旧。请重启电脑；若仍出现，请更新 boreas-smu-dkms 或重新运行 install.sh', 'चल रहा boreas_smu मॉड्यूल इस Boreas से पुराना है। कंप्यूटर रीस्टार्ट करें; अगर यह बना रहे, तो boreas-smu-dkms अपडेट करें या install.sh फिर से चलाएँ', 'El módulo boreas_smu en uso es más antiguo que este Boreas. Reinicia el equipo; si sigue apareciendo, actualiza boreas-smu-dkms o vuelve a ejecutar install.sh', 'وحدة boreas_smu العاملة أقدم من إصدار Boreas هذا. أعد تشغيل الحاسوب؛ وإن بقيت الرسالة، فحدّث boreas-smu-dkms أو شغّل install.sh مرة أخرى', "Le module boreas_smu en cours d'utilisation est plus ancien que ce Boreas. Redémarrez l'ordinateur ; si le message reste, mettez à jour boreas-smu-dkms ou relancez install.sh", 'O módulo boreas_smu em uso é mais antigo que este Boreas. Reinicie o computador; se a mensagem continuar, atualize o boreas-smu-dkms ou execute o install.sh de novo', 'Работающий модуль boreas_smu старше этой версии Boreas. Перезагрузите компьютер; если сообщение останется, обновите boreas-smu-dkms или снова запустите install.sh', 'Das laufende Modul boreas_smu ist älter als dieses Boreas. Starte den Computer neu; bleibt die Meldung, aktualisiere boreas-smu-dkms oder führe install.sh erneut aus', '実行中の boreas_smu モジュールはこの Boreas より古いです。コンピューターを再起動してください。それでも表示される場合は boreas-smu-dkms を更新するか、install.sh をもう一度実行してください'),
+    'Could not apply CPU tuning: {error}': (
+        'CPU ayarı uygulanamadı: {error}', '无法应用 CPU 调校：{error}', 'CPU ट्यूनिंग लागू नहीं हो सकी: {error}', 'No se pudo aplicar el ajuste de CPU: {error}', 'تعذّر تطبيق ضبط المعالج: {error}', "Impossible d'appliquer le réglage du CPU : {error}", 'Não foi possível aplicar o ajuste da CPU: {error}', 'Не удалось применить настройку CPU: {error}', 'CPU-Tuning konnte nicht angewendet werden: {error}', 'CPU チューニングを適用できませんでした: {error}'),
+    'Undervolt (Curve Optimizer)': (
+        'Voltaj düşürme (Curve Optimizer)', '降压 (Curve Optimizer)', 'अंडरवोल्ट (Curve Optimizer)', 'Reducción de voltaje (Curve Optimizer)', 'خفض الجهد (Curve Optimizer)', 'Sous-voltage (Curve Optimizer)', 'Undervolt (Curve Optimizer)', 'Андервольтинг (Curve Optimizer)', 'Undervolting (Curve Optimizer)', '低電圧化 (Curve Optimizer)'),
+    'All cores': (
+        'Tüm çekirdekler', '所有核心', 'सभी कोर', 'Todos los núcleos', 'كل الأنوية', 'Tous les cœurs', 'Todos os núcleos', 'Все ядра', 'Alle Kerne', '全コア'),
+    'steps': (
+        'adım', '档', 'चरण', 'pasos', 'خطوات', 'pas', 'passos', 'шагов', 'Stufen', 'ステップ'),
+    'Each step lowers the voltage by a few millivolts. Too low a value crashes the CPU under load. Lower it a little at a time and test with a heavy load.': (
+        'Her adım voltajı birkaç milivolt düşürür. Çok düşük değer işlemciyi yük altında çökertir. Azar azar düşürüp ağır yükle deneyin.', '每一档会把电压降低几毫伏。值过低会让 CPU 在负载下崩溃。请一点点降低，并用高负载测试。', 'हर चरण वोल्टेज को कुछ मिलीवोल्ट घटाता है। बहुत कम मान भारी लोड में CPU को क्रैश कर देता है। इसे धीरे-धीरे घटाएँ और भारी लोड से जाँचें।', 'Cada paso baja el voltaje unos milivoltios. Un valor demasiado bajo hace fallar la CPU bajo carga. Bájalo poco a poco y prueba con una carga intensa.', 'كل خطوة تخفض الجهد بضعة ملّيفولتات. القيمة المنخفضة جدًا تُعطّل المعالج تحت الحمل. اخفضها تدريجيًا واختبرها بحمل ثقيل.', 'Chaque pas baisse la tension de quelques millivolts. Une valeur trop basse fait planter le CPU en charge. Baissez-la peu à peu et testez sous forte charge.', 'Cada passo reduz a tensão em alguns milivolts. Um valor baixo demais trava a CPU sob carga. Reduza aos poucos e teste com carga pesada.', 'Каждый шаг снижает напряжение на несколько милливольт. Слишком низкое значение приводит к сбоям CPU под нагрузкой. Снижайте понемногу и проверяйте под высокой нагрузкой.', 'Jede Stufe senkt die Spannung um einige Millivolt. Ein zu niedriger Wert lässt die CPU unter Last abstürzen. Senken Sie ihn schrittweise und testen Sie mit hoher Last.', '1 ステップごとに電圧が数ミリボルト下がります。低すぎる値では負荷時に CPU がクラッシュします。少しずつ下げ、高負荷でテストしてください。'),
+    'Read back from the CPU: {values}': (
+        'İşlemciden okunan: {values}', '从 CPU 读回：{values}', 'CPU से वापस पढ़ा गया: {values}', 'Leído de la CPU: {values}', 'المقروء من المعالج: {values}', 'Relu depuis le CPU : {values}', 'Lido da CPU: {values}', 'Считано с CPU: {values}', 'Von der CPU gelesen: {values}', 'CPU から読み取った値: {values}'),
+    'Reset CPU tuning': (
+        'CPU ayarını sıfırla', '重置 CPU 调校', 'CPU ट्यूनिंग रीसेट करें', 'Restablecer el ajuste de CPU', 'إعادة تعيين ضبط المعالج', 'Réinitialiser le réglage du CPU', 'Redefinir o ajuste da CPU', 'Сбросить настройку CPU', 'CPU-Tuning zurücksetzen', 'CPU チューニングをリセット'),
+    'Curve Optimizer offset must be {lo}..{hi}': (
+        'Curve Optimizer farkı {lo}..{hi} arasında olmalı', 'Curve Optimizer 偏移必须在 {lo}..{hi} 之间', 'Curve Optimizer ऑफ़सेट {lo}..{hi} के बीच होना चाहिए', 'El desplazamiento de Curve Optimizer debe estar entre {lo}..{hi}', 'يجب أن تكون إزاحة Curve Optimizer بين {lo}..{hi}', 'Le décalage Curve Optimizer doit être compris entre {lo}..{hi}', 'O deslocamento do Curve Optimizer deve estar entre {lo}..{hi}', 'Смещение Curve Optimizer должно быть в пределах {lo}..{hi}', 'Der Curve-Optimizer-Versatz muss zwischen {lo}..{hi} liegen', 'Curve Optimizer のオフセットは {lo}..{hi} の範囲にしてください'),
+    'The CPU did not take the Curve Optimizer offset': (
+        'İşlemci Curve Optimizer farkını kabul etmedi', 'CPU 未接受 Curve Optimizer 偏移', 'CPU ने Curve Optimizer ऑफ़सेट स्वीकार नहीं किया', 'La CPU no aceptó el desplazamiento de Curve Optimizer', 'لم يقبل المعالج إزاحة Curve Optimizer', "Le CPU n'a pas accepté le décalage Curve Optimizer", 'A CPU não aceitou o deslocamento do Curve Optimizer', 'CPU не принял смещение Curve Optimizer', 'Die CPU hat den Curve-Optimizer-Versatz nicht übernommen', 'CPU が Curve Optimizer のオフセットを受け付けませんでした'),
+    'CPU tuning was paused because the last start did not finish. Check your values, then turn it on again.': (
+        'Son açılış tamamlanmadığı için CPU ayarı durduruldu. Değerleri kontrol edip yeniden açın.', '由于上次启动未正常完成，CPU 调校已暂停。请检查数值，然后重新开启。', 'पिछली शुरुआत पूरी नहीं हुई, इसलिए CPU ट्यूनिंग रोकी गई। मान जाँचें, फिर इसे दोबारा चालू करें।', 'El ajuste de CPU se pausó porque el último arranque no terminó. Revisa los valores y vuelve a activarlo.', 'أُوقف ضبط المعالج مؤقتًا لأن آخر تشغيل لم يكتمل. تحقق من القيم ثم شغّله مجددًا.', "Le réglage du CPU a été mis en pause car le dernier démarrage ne s'est pas terminé. Vérifiez les valeurs, puis réactivez-le.", 'O ajuste da CPU foi pausado porque a última inicialização não terminou. Confira os valores e ative de novo.', 'Настройка CPU приостановлена: прошлый запуск не завершился. Проверьте значения и снова включите её.', 'CPU-Tuning wurde pausiert, weil der letzte Start nicht abgeschlossen wurde. Prüfen Sie die Werte und schalten Sie es wieder ein.', '前回の起動が完了しなかったため、CPU チューニングを一時停止しました。値を確認してから、もう一度オンにしてください。'),
+    'Turn on again': (
+        'Yeniden aç', '重新开启', 'फिर से चालू करें', 'Volver a activar', 'تشغيل مجددًا', 'Réactiver', 'Ativar de novo', 'Включить снова', 'Wieder einschalten', 'もう一度オンにする'),
+    'Lowering the voltage too far makes the system freeze. If that happens, Boreas pauses CPU tuning at the next start.': (
+        'Voltajı çok düşürmek sistemi dondurur. Bu olursa Boreas bir sonraki açılışta CPU ayarını durdurur.', '电压降得过低会让系统卡死。如果发生这种情况，Boreas 会在下次启动时暂停 CPU 调校。', 'वोल्टेज बहुत ज़्यादा घटाने से सिस्टम फ़्रीज़ हो जाता है। ऐसा होने पर Boreas अगली शुरुआत में CPU ट्यूनिंग रोक देता है।', 'Bajar demasiado el voltaje congela el sistema. Si ocurre, Boreas pausa el ajuste de CPU en el siguiente arranque.', 'خفض الجهد أكثر من اللازم يجمّد النظام. إذا حدث ذلك يوقف Boreas ضبط المعالج مؤقتًا عند التشغيل التالي.', 'Baisser trop la tension fige le système. Dans ce cas, Boreas met le réglage du CPU en pause au démarrage suivant.', 'Baixar demais a tensão trava o sistema. Se isso acontecer, o Boreas pausa o ajuste da CPU na próxima inicialização.', 'Слишком сильное снижение напряжения приводит к зависанию системы. В этом случае Boreas приостановит настройку CPU при следующем запуске.', 'Eine zu starke Spannungssenkung lässt das System einfrieren. Dann pausiert Boreas das CPU-Tuning beim nächsten Start.', '電圧を下げすぎるとシステムがフリーズします。その場合、Boreas は次回起動時に CPU チューニングを一時停止します。'),
+    '{name} must be {lo}..{hi}': (
+        '{name} {lo}..{hi} arasında olmalı', '{name} 必须在 {lo}..{hi} 之间', '{name} {lo}..{hi} के बीच होना चाहिए', '{name} debe estar entre {lo}..{hi}', 'يجب أن يكون {name} بين {lo}..{hi}', '{name} doit être compris entre {lo}..{hi}', '{name} deve estar entre {lo}..{hi}', '{name}: допустимо {lo}..{hi}', '{name} muss zwischen {lo}..{hi} liegen', '{name} は {lo}..{hi} の範囲にしてください'),
+    # Keyboard light: screen off, plugged-in and battery levels, random colors, light states, paint modes
+    "Keep the keyboard light on when the screen is off": (
+        "Ekran kapalıyken klavye ışığını açık tut", "屏幕关闭时保持键盘灯亮起", "स्क्रीन बंद होने पर कीबोर्ड की रोशनी चालू रखें",
+        "Mantener la luz del teclado con la pantalla apagada", "إبقاء إضاءة لوحة المفاتيح عند إطفاء الشاشة",
+        "Garder le clavier éclairé quand l'écran est éteint", "Manter a luz do teclado com a tela desligada",
+        "Не гасить подсветку клавиатуры при выключенном экране", "Tastaturbeleuchtung bei ausgeschaltetem Bildschirm anlassen",
+        "画面オフ時もキーボードライトを点灯したままにする"),
+    "This screen does not report its power state": (
+        "Bu ekran güç durumunu bildirmiyor", "此屏幕不报告其电源状态", "यह स्क्रीन अपनी पावर स्थिति नहीं बताती",
+        "Esta pantalla no informa de su estado de energía", "هذه الشاشة لا تُبلغ عن حالة طاقتها",
+        "Cet écran n'indique pas son état d'alimentation", "Esta tela não informa seu estado de energia",
+        "Этот экран не сообщает своё состояние питания", "Dieser Bildschirm meldet seinen Energiezustand nicht",
+        "この画面は電源状態を報告しません"),
+    "Keyboard brightness": (
+        "Klavye parlaklığı", "键盘亮度", "कीबोर्ड की चमक", "Brillo del teclado", "سطوع لوحة المفاتيح",
+        "Luminosité du clavier", "Brilho do teclado", "Яркость клавиатуры", "Tastaturhelligkeit", "キーボードの明るさ"),
+    "Random": (
+        "Rastgele", "随机", "रैंडम", "Aleatorio", "عشوائي", "Aléatoire", "Aleatório", "Случайно", "Zufällig", "ランダム"),
+    "Pick a random color": (
+        "Rastgele bir renk seç", "随机选择一种颜色", "कोई रैंडम रंग चुनें", "Elegir un color aleatorio", "اختيار لون عشوائي",
+        "Choisir une couleur aléatoire", "Escolher uma cor aleatória", "Выбрать случайный цвет", "Zufällige Farbe wählen",
+        "ランダムな色を選ぶ"),
+    "Random colors": (
+        "Rastgele renkler", "随机颜色", "रैंडम रंग", "Colores aleatorios", "ألوان عشوائية", "Couleurs aléatoires",
+        "Cores aleatórias", "Случайные цвета", "Zufällige Farben", "ランダムな色"),
+    "Keyboard light states": (
+        "Klavye ışığı durumları", "键盘灯状态", "कीबोर्ड लाइट की स्थितियाँ", "Estados de la luz del teclado",
+        "حالات إضاءة لوحة المفاتيح", "États de l'éclairage du clavier", "Estados da luz do teclado",
+        "Состояния подсветки клавиатуры", "Zustände der Tastaturbeleuchtung", "キーボードライトの状態"),
+    "Awake": (
+        "Uyanık", "唤醒时", "चालू", "Activo", "قيد التشغيل", "Allumé", "Ativo", "Работа", "Wach", "稼働中"),
+    "Boot": (
+        "Açılış", "启动时", "बूट", "Arranque", "الإقلاع", "Démarrage", "Inicialização", "Загрузка", "Start", "起動時"),
+    "Sleep": (
+        "Uyku", "睡眠时", "स्लीप", "Suspensión", "السكون", "Veille", "Suspensão", "Сон", "Ruhezustand", "スリープ"),
+    "Shutdown": (
+        "Kapanış", "关机时", "शटडाउन", "Apagado", "الإيقاف", "Arrêt", "Desligamento", "Выключение", "Herunterfahren",
+        "シャットダウン"),
+    "Lightbar": (
+        "Işık çubuğu", "灯条", "लाइट बार", "Barra de luz", "شريط الإضاءة", "Barre lumineuse", "Barra de luz",
+        "Световая полоса", "Leuchtleiste", "ライトバー"),
+    "Which lights stay on in each state": (
+        "Her durumda hangi ışıklar yanık kalır", "各状态下哪些灯保持亮起", "हर स्थिति में कौन-सी लाइटें जली रहती हैं",
+        "Qué luces quedan encendidas en cada estado", "الأضواء التي تبقى مضاءة في كل حالة",
+        "Les lumières qui restent allumées dans chaque état", "Quais luzes ficam acesas em cada estado",
+        "Какие огни горят в каждом состоянии", "Welche Lichter in jedem Zustand an bleiben", "各状態で点灯したままにするライト"),
+    "On battery replaces Awake while unplugged": (
+        "Pilde, fiş çekiliyken Uyanık yerine geçer", "未接电源时，“使用电池”取代“唤醒时”",
+        "चार्जर हटाने पर “बैटरी पर” “चालू” की जगह लेता है", "«Con batería» sustituye a «Activo» sin cargador",
+        "عند فصل الشاحن يحل «على البطارية» محل «قيد التشغيل»", "« Sur batterie » remplace « Allumé » quand le chargeur est débranché",
+        "“Na bateria” substitui “Ativo” sem o carregador", "«От батареи» заменяет «Работа» без зарядного устройства",
+        "„Im Akkubetrieb“ ersetzt „Wach“, solange das Ladegerät fehlt", "電源未接続時は「バッテリー使用時」が「稼働中」の代わりになります"),
+    "Restore defaults": (
+        "Varsayılanlara dön", "恢复默认值", "डिफ़ॉल्ट पर लौटें", "Restaurar valores predeterminados", "استعادة الإعدادات الافتراضية",
+        "Rétablir les valeurs par défaut", "Restaurar padrões", "Восстановить по умолчанию", "Standard wiederherstellen",
+        "既定値に戻す"),
+    "invalid keyboard light states": (
+        "geçersiz klavye ışığı durumları", "键盘灯状态无效", "अमान्य कीबोर्ड लाइट स्थितियाँ",
+        "estados de la luz del teclado no válidos", "حالات إضاءة لوحة المفاتيح غير صالحة",
+        "états de l'éclairage du clavier invalides", "estados da luz do teclado inválidos",
+        "недопустимые состояния подсветки клавиатуры", "ungültige Zustände der Tastaturbeleuchtung", "無効なキーボードライトの状態"),
+    "keyboard light states are not supported on this keyboard": (
+        "bu klavyede ışık durumları desteklenmiyor", "此键盘不支持灯光状态", "यह कीबोर्ड लाइट स्थितियों का समर्थन नहीं करता",
+        "este teclado no admite estados de luz", "لا تدعم لوحة المفاتيح هذه حالات الإضاءة",
+        "ce clavier ne prend pas en charge les états d'éclairage", "este teclado não suporta estados de luz",
+        "эта клавиатура не поддерживает состояния подсветки", "diese Tastatur unterstützt keine Lichtzustände",
+        "このキーボードはライトの状態に対応していません"),
+    "Gradient": (
+        "Renk geçişi", "渐变", "ग्रेडिएंट", "Degradado", "تدرج لوني", "Dégradé", "Gradiente", "Градиент", "Farbverlauf",
+        "グラデーション"),
+    "Zone test": (
+        "Bölge testi", "区域测试", "ज़ोन टेस्ट", "Prueba de zonas", "اختبار المناطق", "Test des zones", "Teste de zonas",
+        "Проверка зон", "Zonentest", "ゾーンテスト"),
+    "Paints eight colors from left to right to check the zones": (
+        "Bölgeleri denemek için soldan sağa sekiz renk boyar", "从左到右显示八种颜色以检查区域",
+        "ज़ोन जाँचने के लिए बाएँ से दाएँ आठ रंग दिखाता है", "Pinta ocho colores de izquierda a derecha para comprobar las zonas",
+        "يلوّن ثمانية ألوان من اليسار إلى اليمين لفحص المناطق", "Affiche huit couleurs de gauche à droite pour vérifier les zones",
+        "Pinta oito cores da esquerda para a direita para verificar as zonas",
+        "Окрашивает восемь цветов слева направо для проверки зон",
+        "Zeigt acht Farben von links nach rechts, um die Zonen zu prüfen", "ゾーンを確認するため左から右へ8色を表示します"),
+    "gradient needs two colors": (
+        "renk geçişi için iki renk gerekir", "渐变需要两种颜色", "ग्रेडिएंट के लिए दो रंग चाहिए",
+        "el degradado necesita dos colores", "يحتاج التدرج اللوني إلى لونين", "le dégradé nécessite deux couleurs",
+        "o gradiente precisa de duas cores", "для градиента нужны два цвета", "ein Farbverlauf braucht zwei Farben",
+        "グラデーションには2色が必要です"),
+    "this keyboard has no gradient or zone test": (
+        "bu klavyede renk geçişi ve bölge testi yok", "此键盘没有渐变和区域测试", "इस कीबोर्ड में ग्रेडिएंट और ज़ोन टेस्ट नहीं है",
+        "este teclado no tiene degradado ni prueba de zonas", "لا يوجد في لوحة المفاتيح هذه تدرج لوني ولا اختبار مناطق",
+        "ce clavier n'a ni dégradé ni test des zones", "este teclado não tem gradiente nem teste de zonas",
+        "на этой клавиатуре нет градиента и проверки зон", "diese Tastatur hat keinen Farbverlauf und keinen Zonentest",
+        "このキーボードにはグラデーションもゾーンテストもありません"),
 }
+
+# Dictation (speech to text)
+_T.update({
+    "Dictation": (
+        "Sesle yazdırma", "语音输入", "बोलकर लिखना", "Dictado", "الإملاء الصوتي",
+        "Dictée vocale", "Ditado", "Голосовой ввод", "Diktat", "音声入力"),
+    "Dictate": (
+        "Konuş ve yaz", "说话输入", "बोलें और लिखें", "Dictar", "تحدّث واكتب",
+        "Dicter", "Ditar", "Диктовать", "Diktieren", "話して入力"),
+    "Hold to talk": (
+        "Basılı tutarak konuş", "按住说话", "दबाकर रखें और बोलें", "Mantén pulsado para hablar", "اضغط مطولًا للتحدث",
+        "Maintenir pour parler", "Segure para falar", "Удерживайте, чтобы говорить", "Gedrückt halten zum Sprechen",
+        "押している間に話す"),
+    "Press to start and stop": (
+        "Başlatmak ve durdurmak için bas", "按一下开始，再按一下停止", "शुरू और बंद करने के लिए दबाएँ",
+        "Pulsa para empezar y parar", "اضغط للبدء والإيقاف", "Appuyer pour démarrer et arrêter",
+        "Pressione para iniciar e parar", "Нажмите, чтобы начать и остановить", "Zum Starten und Stoppen drücken",
+        "押して開始、もう一度押して停止"),
+    "Listening...": (
+        "Dinleniyor…", "正在聆听…", "सुन रहा है…", "Escuchando…", "جارٍ الاستماع…",
+        "Écoute…", "Ouvindo…", "Слушаю…", "Höre zu…", "聞き取り中…"),
+    "Transcribing...": (
+        "Yazıya çevriliyor…", "正在转写…", "लिखित में बदल रहा है…", "Transcribiendo…", "جارٍ التحويل إلى نص…",
+        "Transcription…", "Transcrevendo…", "Преобразование в текст…", "Wird umgewandelt…", "文字に変換中…"),
+    "Model": (
+        "Model", "模型", "मॉडल", "Modelo", "النموذج", "Modèle", "Modelo", "Модель", "Modell", "モデル"),
+    "Download": (
+        "İndir", "下载", "डाउनलोड करें", "Descargar", "تنزيل", "Télécharger", "Baixar", "Скачать", "Herunterladen",
+        "ダウンロード"),
+    "Model not downloaded": (
+        "Model indirilmedi", "模型尚未下载", "मॉडल डाउनलोड नहीं हुआ", "Modelo no descargado", "لم يتم تنزيل النموذج",
+        "Modèle non téléchargé", "Modelo não baixado", "Модель не скачана", "Modell nicht heruntergeladen",
+        "モデルが未ダウンロードです"),
+    "whisper-cli not found: install whisper-cpp": (
+        "whisper-cli bulunamadı: whisper-cpp paketini kurun", "未找到 whisper-cli：请安装 whisper-cpp",
+        "whisper-cli नहीं मिला: whisper-cpp इंस्टॉल करें", "No se encontró whisper-cli: instala whisper-cpp",
+        "لم يتم العثور على whisper-cli: ثبّت whisper-cpp", "whisper-cli introuvable : installez whisper-cpp",
+        "whisper-cli não encontrado: instale o whisper-cpp", "whisper-cli не найден: установите whisper-cpp",
+        "whisper-cli nicht gefunden: whisper-cpp installieren", "whisper-cli が見つかりません: whisper-cpp をインストールしてください"),
+    "Download failed: the file did not match its checksum": (
+        "İndirme başarısız: dosya sağlama toplamıyla uyuşmadı", "下载失败：文件与校验和不符",
+        "डाउनलोड विफल: फ़ाइल चेकसम से मेल नहीं खाई", "La descarga falló: el archivo no coincide con su suma de verificación",
+        "فشل التنزيل: الملف لا يطابق مجموع التحقق", "Échec du téléchargement : le fichier ne correspond pas à sa somme de contrôle",
+        "O download falhou: o arquivo não corresponde à soma de verificação",
+        "Ошибка загрузки: файл не совпал с контрольной суммой",
+        "Download fehlgeschlagen: Die Datei stimmt nicht mit der Prüfsumme überein",
+        "ダウンロード失敗: ファイルがチェックサムと一致しません"),
+    "Download failed: {error}": (
+        "İndirme başarısız: {error}", "下载失败：{error}", "डाउनलोड विफल: {error}", "La descarga falló: {error}",
+        "فشل التنزيل: {error}", "Échec du téléchargement : {error}", "O download falhou: {error}",
+        "Ошибка загрузки: {error}", "Download fehlgeschlagen: {error}", "ダウンロード失敗: {error}"),
+    "Dictation failed: {error}": (
+        "Sesle yazdırma başarısız: {error}", "语音输入失败：{error}", "बोलकर लिखना विफल: {error}",
+        "El dictado falló: {error}", "فشل الإملاء الصوتي: {error}", "Échec de la dictée : {error}",
+        "O ditado falhou: {error}", "Ошибка голосового ввода: {error}", "Diktat fehlgeschlagen: {error}",
+        "音声入力に失敗しました: {error}"),
+    "Test": (
+        "Dene", "测试", "आज़माएँ", "Probar", "تجربة", "Tester", "Testar", "Проверить", "Testen", "テスト"),
+    "Recognition language": (
+        "Tanıma dili", "识别语言", "पहचान की भाषा", "Idioma de reconocimiento", "لغة التعرّف",
+        "Langue de reconnaissance", "Idioma de reconhecimento", "Язык распознавания", "Erkennungssprache", "認識言語"),
+    "Same as Boreas": (
+        "Boreas ile aynı", "与 Boreas 相同", "Boreas जैसी ही", "Igual que Boreas", "مثل Boreas",
+        "Comme Boreas", "Igual ao Boreas", "Как в Boreas", "Wie Boreas", "Boreas と同じ"),
+    "Microphone": (
+        "Mikrofon", "麦克风", "माइक्रोफ़ोन", "Micrófono", "الميكروفون", "Microphone", "Microfone", "Микрофон",
+        "Mikrofon", "マイク"),
+    "Audio stays on this computer": (
+        "Ses bu bilgisayarda kalır", "音频只保存在这台电脑上", "आवाज़ इसी कंप्यूटर पर रहती है",
+        "El audio no sale de este equipo", "يبقى الصوت على هذا الحاسوب", "L'audio reste sur cet ordinateur",
+        "O áudio fica neste computador", "Звук не покидает этот компьютер", "Der Ton bleibt auf diesem Computer",
+        "音声はこのコンピューターの外に出ません"),
+    "Typing needs permission from the desktop": (
+        "Yazmak için masaüstünden izin gerekir", "输入文字需要桌面授权", "लिखने के लिए डेस्कटॉप की अनुमति चाहिए",
+        "Escribir necesita permiso del escritorio", "تتطلب الكتابة إذنًا من سطح المكتب",
+        "La saisie nécessite l'autorisation du bureau", "Digitar precisa de permissão da área de trabalho",
+        "Для ввода текста нужно разрешение рабочего стола", "Zum Tippen ist eine Erlaubnis des Desktops nötig",
+        "入力にはデスクトップの許可が必要です"),
+    "Shortcut: {key}": (
+        "Kısayol: {key}", "快捷键：{key}", "शॉर्टकट: {key}", "Atajo: {key}", "الاختصار: {key}",
+        "Raccourci : {key}", "Atalho: {key}", "Сочетание клавиш: {key}", "Tastenkürzel: {key}", "ショートカット: {key}"),
+    "Ready": (
+        "Hazır", "就绪", "तैयार", "Listo", "جاهز", "Prêt", "Pronto", "Готово", "Bereit", "準備完了"),
+    "Shortcut not available: use the Dictate button": (
+        "Kısayol kullanılamıyor: Konuş ve yaz düğmesini kullanın", "快捷键不可用：请使用“说话输入”按钮",
+        "शॉर्टकट उपलब्ध नहीं है: 'बोलें और लिखें' बटन का उपयोग करें",
+        "Atajo no disponible: usa el botón Dictar", "الاختصار غير متاح: استخدم زر «تحدّث واكتب»",
+        "Raccourci indisponible : utilisez le bouton Dicter", "Atalho indisponível: use o botão Ditar",
+        "Сочетание клавиш недоступно: используйте кнопку «Диктовать»",
+        "Tastenkürzel nicht verfügbar: Schaltfläche Diktieren verwenden",
+        "ショートカットは使えません: 「話して入力」ボタンを使ってください"),
+    "pw-record not found: install pipewire": (
+        "pw-record bulunamadı: pipewire paketini kurun", "未找到 pw-record：请安装 pipewire",
+        "pw-record नहीं मिला: pipewire इंस्टॉल करें", "No se encontró pw-record: instala pipewire",
+        "لم يتم العثور على pw-record: ثبّت pipewire", "pw-record introuvable : installez pipewire",
+        "pw-record não encontrado: instale o pipewire", "pw-record не найден: установите pipewire",
+        "pw-record nicht gefunden: pipewire installieren", "pw-record が見つかりません: pipewire をインストールしてください"),
+})
+
+# On-screen keyboard and gamepad navigation (Settings, Desktop card)
+_T.update({
+    "Desktop": (
+        "Masaüstü", "桌面", "डेस्कटॉप", "Escritorio", "سطح المكتب", "Bureau", "Área de trabalho", "Рабочий стол",
+        "Desktop", "デスクトップ"),
+    "On-screen keyboard": (
+        "Ekran klavyesi", "屏幕键盘", "ऑन-स्क्रीन कीबोर्ड", "Teclado en pantalla", "لوحة المفاتيح على الشاشة",
+        "Clavier visuel", "Teclado virtual", "Экранная клавиатура", "Bildschirmtastatur", "スクリーンキーボード"),
+    "Keyboard size": (
+        "Klavye boyutu", "键盘大小", "कीबोर्ड का आकार", "Tamaño del teclado", "حجم لوحة المفاتيح",
+        "Taille du clavier", "Tamanho do teclado", "Размер клавиатуры", "Tastaturgröße", "キーボードのサイズ"),
+    "Gamepad navigation": (
+        "Oyun koluyla gezinme", "手柄导航", "गेमपैड से नेविगेशन", "Navegación con mando", "التنقل بذراع التحكم",
+        "Navigation à la manette", "Navegação com controle", "Навигация геймпадом", "Navigation per Gamepad",
+        "ゲームパッドで操作"),
+    "No gamepad found": (
+        "Oyun kolu bulunamadı", "未找到手柄", "कोई गेमपैड नहीं मिला", "No se encontró ningún mando",
+        "لم يُعثر على ذراع تحكم", "Aucune manette trouvée", "Nenhum controle encontrado", "Геймпад не найден",
+        "Kein Gamepad gefunden", "ゲームパッドが見つかりません"),
+    "Gamepad: {name}": (
+        "Oyun kolu: {name}", "手柄：{name}", "गेमपैड: {name}", "Mando: {name}", "ذراع التحكم: {name}",
+        "Manette : {name}", "Controle: {name}", "Геймпад: {name}", "Gamepad: {name}", "ゲームパッド: {name}"),
+    "No permission to read /dev/input": (
+        "/dev/input okuma izni yok", "没有读取 /dev/input 的权限", "/dev/input पढ़ने की अनुमति नहीं",
+        "Sin permiso para leer /dev/input", "لا يوجد إذن لقراءة /dev/input", "Pas d'autorisation de lire /dev/input",
+        "Sem permissão para ler /dev/input", "Нет доступа на чтение /dev/input",
+        "Keine Leseberechtigung für /dev/input", "/dev/input を読み取る権限がありません"),
+    "No permission for /dev/uinput": (
+        "/dev/uinput için izin yok", "没有 /dev/uinput 的权限", "/dev/uinput की अनुमति नहीं",
+        "Sin permiso para /dev/uinput", "لا يوجد إذن لـ /dev/uinput", "Pas d'autorisation pour /dev/uinput",
+        "Sem permissão para /dev/uinput", "Нет доступа к /dev/uinput", "Keine Berechtigung für /dev/uinput",
+        "/dev/uinput の権限がありません"),
+    "The uinput module is not loaded": (
+        "uinput modülü yüklü değil", "uinput 模块未加载", "uinput मॉड्यूल लोड नहीं है",
+        "El módulo uinput no está cargado", "وحدة uinput غير محمّلة", "Le module uinput n'est pas chargé",
+        "O módulo uinput não está carregado", "Модуль uinput не загружен", "Das Modul uinput ist nicht geladen",
+        "uinput モジュールが読み込まれていません"),
+    "Labels show the US layout": (
+        "Tuş etiketleri ABD düzenini gösterir", "按键标签显示美式布局", "कुंजियों के लेबल US लेआउट दिखाते हैं",
+        "Las etiquetas muestran la distribución de EE. UU.", "تعرض التسميات تخطيط الولايات المتحدة",
+        "Les touches affichent la disposition américaine", "As teclas mostram o layout dos EUA",
+        "Подписи клавиш в раскладке США", "Die Beschriftung zeigt das US-Layout", "キーの表示は US 配列です"),
+    "Turkish": (
+        "Türkçe", "土耳其语", "तुर्की", "Turco", "التركية", "Turc", "Turco", "Турецкая", "Türkisch", "トルコ語"),
+    "English (US)": (
+        "İngilizce (ABD)", "英语（美国）", "अंग्रेज़ी (US)", "Inglés (EE. UU.)", "الإنجليزية (الولايات المتحدة)",
+        "Anglais (États-Unis)", "Inglês (EUA)", "Английская (США)", "Englisch (US)", "英語 (US)"),
+    "Fix focus on KDE": (
+        "KDE'de odak sorununu düzelt", "修复 KDE 上的焦点问题", "KDE पर फ़ोकस ठीक करें", "Corregir el foco en KDE",
+        "إصلاح التركيز في KDE", "Corriger le focus sous KDE", "Corrigir o foco no KDE", "Исправить фокус в KDE",
+        "Fokus unter KDE korrigieren", "KDE のフォーカスを修正"),
+    "Adds a window rule for the keyboard to ~/.config/kwinrulesrc. Turning it off removes only that rule.": (
+        "~/.config/kwinrulesrc dosyasına klavye için bir pencere kuralı ekler. Kapatınca yalnız bu kural silinir.",
+        "在 ~/.config/kwinrulesrc 中为键盘添加一条窗口规则。关闭时只删除这条规则。",
+        "~/.config/kwinrulesrc में कीबोर्ड के लिए एक विंडो नियम जोड़ता है। बंद करने पर केवल यही नियम हटता है।",
+        "Añade una regla de ventana para el teclado en ~/.config/kwinrulesrc. Al desactivarlo solo se quita esa regla.",
+        "يضيف قاعدة نافذة للوحة المفاتيح إلى ~/.config/kwinrulesrc. عند الإيقاف تُحذف هذه القاعدة فقط.",
+        "Ajoute une règle de fenêtre pour le clavier dans ~/.config/kwinrulesrc. La désactiver ne retire que cette règle.",
+        "Adiciona uma regra de janela para o teclado em ~/.config/kwinrulesrc. Ao desativar, só essa regra é removida.",
+        "Добавляет правило окна для клавиатуры в ~/.config/kwinrulesrc. При выключении удаляется только это правило.",
+        "Fügt in ~/.config/kwinrulesrc eine Fensterregel für die Tastatur hinzu. Beim Ausschalten wird nur diese Regel entfernt.",
+        "~/.config/kwinrulesrc にキーボード用のウィンドウルールを追加します。オフにするとこのルールだけが削除されます。"),
+})
 
 # The migration notice can arrive with the notice of the first GPU apply after it (daemon.reapply).
 _MIGRATED = ("The built-in eBPF GPU engine was removed. eBPF GPU switching now uses cardwire: "
@@ -1395,3 +3010,24 @@ _MIGRATED = ("The built-in eBPF GPU engine was removed. eBPF GPU switching now u
 _T[_MIGRATED + " {detail}"] = tuple(t + " {detail}" for t in _T[_MIGRATED])
 
 MESSAGES: dict = {src: dict(zip(ORDER, tr)) for src, tr in _T.items()}
+
+# More languages: one module per language in boreas/locales/<code>.py with T = {English source: translation}
+# (tools/i18n.py export/import/check makes and checks them). A code is listed here only once its file is
+# complete; a text a file lacks falls back to English like any missing translation.
+EXTRA: tuple = (
+    "it", "ko", "pl", "nl", "uk", "zh_TW", "cs", "sv", "hu", "fi", "da", "nb", "sk", "lv",
+    "vi", "id", "th", "el", "ro", "ms", "bn", "ne", "fil", "sr", "sl", "lt", "mk",
+)
+ALL_LANGS: tuple = ORDER + EXTRA
+
+
+def _merge_extra() -> None:
+    import importlib
+    for code in EXTRA:
+        table = importlib.import_module(f"{__package__ or 'boreas'}.locales.{code}").T
+        for src, text in table.items():
+            if src in MESSAGES and text:
+                MESSAGES[src][code] = text
+
+
+_merge_extra()

@@ -298,17 +298,26 @@ class PrefixInstallTests(InstallTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         python_paths = (
             'boreas/__init__.py', 'boreas/aura.py', 'boreas/client.py', 'boreas/config.py',
-            'boreas/daemon.py', 'boreas/fans.py', 'boreas/games.py', 'boreas/gpu.py',
-            'boreas/gpu_cardwire.py', 'boreas/gpu_engine.py', 'boreas/hw.py', 'boreas/i18n.py',
-            'boreas/keylayout.py', 'boreas/keys.py', 'boreas/ryzen.py', 'boreas/setup.py',
-            'boreas/thermal.py', 'boreas/translations.py', 'boreas/update.py',
-            'boreas/gui/__init__.py', 'boreas/gui/app.py', 'boreas/gui/common.py',
-            'boreas/gui/fans.py', 'boreas/gui/keys.py', 'boreas/gui/lighting.py',
+            'boreas/daemon.py', 'boreas/diagnostics.py', 'boreas/firmware.py', 'boreas/dgpu.py', 'boreas/dictation.py', 'boreas/fans.py', 'boreas/fnlock.py', 'boreas/games.py',
+            'boreas/gpu.py', 'boreas/gpu_cardwire.py', 'boreas/gpu_engine.py', 'boreas/gpu_holders.py', 'boreas/gpu_tune.py', 'boreas/hw.py', 'boreas/i18n.py',
+            'boreas/keyactions.py', 'boreas/keylayout.py', 'boreas/keys.py', 'boreas/micchain.py', 'boreas/monitor.py', 'boreas/nvml.py', 'boreas/portal.py', 'boreas/prefs.py', 'boreas/ryzen.py',
+            'boreas/setup.py', 'boreas/sysfiles.py', 'boreas/sysinfo.py', 'boreas/syspolicy.py', 'boreas/syspower.py', 'boreas/thermal.py', 'boreas/translations.py', 'boreas/tuning.py', 'boreas/update.py',
+            'boreas/gui/__init__.py', 'boreas/gui/ambient.py', 'boreas/gui/app.py', 'boreas/gui/brightness.py', 'boreas/gui/common.py',
+            'boreas/gui/diagnostics.py', 'boreas/gui/dictation.py', 'boreas/gui/fans.py', 'boreas/gui/gpu_panel.py', 'boreas/gui/keys.py', 'boreas/gui/lighting.py', 'boreas/gui/mic.py',
+            'boreas/gui/ontop.py', 'boreas/gui/gpu_users.py', 'boreas/gui/mode_hook.py', 'boreas/gui/monitor.py',
             'boreas/gui/profile.py', 'boreas/gui/scenes.py', 'boreas/gui/screen.py',
-            'boreas/gui/theme_picker.py', 'boreas/gui/themes.py', 'boreas/gui/widgets.py',
+            'boreas/gui/sessionactions.py', 'boreas/gui/settings.py', 'boreas/gui/steam.py', 'boreas/gui/sysinfo.py', 'boreas/gui/updates.py',
+            'boreas/gui/theme_picker.py', 'boreas/gui/themes.py', 'boreas/gui/tray.py', 'boreas/gui/tuning.py', 'boreas/gui/widgets.py',
+            'boreas/inject.py', 'boreas/osk_layouts.py', 'boreas/gui/desktop.py', 'boreas/gui/gamepad.py',
+            'boreas/gui/osk.py',
+            'boreas/locales/__init__.py',
         )
         python_sources = {source.relative_to(REPO).as_posix(): source
                           for pattern in ('boreas/*.py', 'boreas/gui/*.py') for source in REPO.glob(pattern)}
+        # each translated language is one file in boreas/locales/; all of them are installed
+        locale_sources = {source.relative_to(REPO).as_posix(): source for source in REPO.glob('boreas/locales/*.py')}
+        python_paths += tuple(sorted(set(locale_sources) - {'boreas/locales/__init__.py'}))
+        python_sources.update(locale_sources)
         self.assertEqual(set(python_paths), set(python_sources))
         manifest = {
             'usr/bin/boreas': (0o755, REPO / 'data/bin/boreas'),
@@ -356,7 +365,16 @@ class PrefixInstallTests(InstallTestCase):
                 new = self.run_stage(DESTDIR=str(current_stage), BOREAS_PACKAGED=packaged)
                 self.assertEqual(old.returncode, 0, old.stderr)
                 self.assertEqual(new.returncode, 0, new.stderr)
-                self.assertEqual(self.snapshot(previous_stage), self.snapshot(current_stage))
+                # boreas/locales/ (more languages) came after the baseline: everything else is unchanged,
+                # and the new folder holds exactly the repository's locale files
+                locales = 'usr/lib/boreas/boreas/locales'
+                current = self.snapshot(current_stage)
+                added = {path: entry for path, entry in current.items()
+                         if path == locales or path.startswith(locales + '/')}
+                self.assertEqual(self.snapshot(previous_stage),
+                                 {path: entry for path, entry in current.items() if path not in added})
+                self.assertEqual({path for path in added if path != locales},
+                                 {f'{locales}/{source.name}' for source in REPO.glob('boreas/locales/*.py')})
 
     def test_prefix_stage_puts_everything_under_the_prefix(self):
         result = self.run_stage('--prefix', '/usr/local')
@@ -1373,6 +1391,29 @@ class PackagingTests(InstallTestCase):
                 self.assertIsNotNone(depends)
                 self.assertIn('qt6-svg', shlex.split(depends.group(1)))
 
+    def test_arch_font_optdepends_name_every_script_install_sh_warns_about(self):
+        # install.sh warns about these fonts; a pacman install never runs it, so the hint lives here.
+        for package in ('boreas', 'boreas-git'):
+            with self.subTest(package=package):
+                text = (REPO / f'packaging/aur/{package}/PKGBUILD').read_text()
+                cjk = re.search(r"'noto-fonts-cjk: ([^']*)'", text).group(1)
+                noto = re.search(r"'noto-fonts: ([^']*)'", text).group(1)
+                for word in ('Chinese', 'Traditional', 'Japanese', 'Korean'):
+                    self.assertIn(word, cjk)
+                for word in ('Hindi', 'Nepali', 'Arabic', 'Thai', 'Bengali'):
+                    self.assertIn(word, noto)
+
+    def test_fedora_akmod_release_is_newer_than_the_module_without_cpu_tuning_ops(self):
+        # Release 1 shipped a module without GET_CAPS; the same NEVR would make dnf keep it.
+        spec = (REPO / 'packaging/fedora/boreas-smu-kmod.spec').read_text()
+        self.assertIn('BOREAS_SMU_GET_CAPS', (REPO / 'smu/boreas_smu.c').read_text())
+        version = re.search(r'^Version:\s*(\S+)$', spec, re.M).group(1)
+        release = re.search(r'^Release:\s*(\d+)%\{\?dist\}$', spec, re.M).group(1)
+        self.assertEqual(version, '1')  # matches PACKAGE_VERSION, SMU_VER and the README tarball
+        self.assertGreaterEqual(int(release), 2)
+        newest = spec[spec.index('%changelog'):].split('\n')[1]
+        self.assertTrue(newest.endswith(f' - {version}-{release}'), newest)
+
     def test_ui_dependency_warnings_distinguish_pyside6_and_qtsvg(self):
         text = (REPO / 'install.sh').read_text()
         warnings = re.search(
@@ -1481,7 +1522,8 @@ class PackageSmuChoiceTests(unittest.TestCase):
     def test_packages_depend_on_the_module_without_a_cycle(self):
         for package in self.PACKAGES:
             with self.subTest(package=package):
-                self.assertIn('boreas-smu-dkms', self.depends(package))
+                # a versioned dependency: pacman updates the module together with a Boreas that needs it
+                self.assertIn('boreas-smu-dkms>=0.1.18', self.depends(package))
         self.assertEqual(self.depends('boreas-smu-dkms'), ['dkms'])
 
     def test_module_package_ships_no_choice_of_its_own(self):
@@ -1606,7 +1648,7 @@ class InstallConfigTests(unittest.TestCase):
                     conf.parent.mkdir(parents=True)
                     conf.write_text('[General]\nlanguage=en\n')
                     conf.chmod(0o600)
-                env = dict(os.environ, TEST_CONF=str(conf), BOREAS_LANG='tr')
+                env = dict(os.environ, TEST_CONF=str(conf), BOREAS_LANG='tr', SRC=str(REPO))
                 result = subprocess.run(['sh', '-c', 'set -e\numask 077\n' + language], env=env,
                                         input='', capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)

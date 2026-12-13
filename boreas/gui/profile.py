@@ -1,20 +1,17 @@
-"""Non-modal editor for the selected keyboard profile and its games."""
+"""Non-modal editor for the selected keyboard profile."""
 
 from __future__ import annotations
 
-import os
-
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QDialog, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QListWidget,
-                               QListWidgetItem, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget)
-from shiboken6 import isValid
+from PySide6.QtWidgets import (QDialog, QFrame, QInputDialog, QMenu, QMessageBox, QPushButton, QVBoxLayout,
+                               QWidget)
 
-from ..i18n import _, tr_msg
-from .common import run_async, u, uv
+from ..i18n import _
+from .common import u, uv
 from .keys import KeyColorsEditor
 from .lighting import KeyboardLighting
 from .scenes import SceneDialog
-from .widgets import card, scroll_page
+from .widgets import link_button, scroll_page
 
 
 def profile_button(symbol):
@@ -55,7 +52,6 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
         self.profile_id = None
         self._loaded = False
         self._keys_staged = False
-        self._running_request = None
         self.key_editor = None
         self._layout_name = None
         self._content_height = None
@@ -86,28 +82,14 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
         self.kbd_level.sliderPressed.connect(self._start_brightness_drag)
         self.body.addWidget(self.lighting_card)
 
-        self.games_card, games, self.game_now = card(_("Games"))
-        self.game_now.setObjectName("dim")
-        self.game_now.setTextFormat(Qt.PlainText)
-        self.bindings = QListWidget()
-        self.fit_bindings()
-        games.addWidget(self.bindings)
-        footer = QHBoxLayout()
-        self.add_game_button = QPushButton(_("Add game..."))
-        self.add_game_button.setObjectName("btn")
-        self.add_game_menu = QMenu(self.add_game_button)
-        self.add_game_button.setMenu(self.add_game_menu)
-        self.pick_running_action = self.add_game_menu.addAction(_("Pick running game..."), self.pick_running)
-        self.add_executable_action = self.add_game_menu.addAction(_("Add executable..."), self.add_executable)
-        self.remove_btn = QPushButton(_("Remove"))
-        self.remove_btn.setObjectName("btn")
-        self.remove_btn.clicked.connect(self.remove_binding)
-        self.bindings.currentItemChanged.connect(self._remove_enabled)
-        footer.addWidget(self.add_game_button)
-        footer.addStretch(1)
-        footer.addWidget(self.remove_btn)
-        games.addLayout(footer)
-        self.body.addWidget(self.games_card)
+        # the games moved to the Settings window; this line leads there
+        self.games_note = QWidget()
+        note = QVBoxLayout(self.games_note)
+        note.setContentsMargins(u(4), 0, 0, 0)
+        self.games_link = link_button(_("Games are in Settings"))
+        self.games_link.clicked.connect(self.main.open_settings)
+        note.addWidget(self.games_link, alignment=Qt.AlignLeft)
+        self.body.addWidget(self.games_note)
         self.body.addStretch(1)
         self.scroll = scroll_page(content)
         outer.addWidget(self.scroll)
@@ -134,16 +116,13 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
             selected = None
         changed = not self._loaded or selected != self.profile_id
         if changed:
-            self._cancel_running()
             self._keys_staged = False
         self.profile_id = selected
         profile = self.selected_profile()
         available = bool(self.status.get("aura_device"))
         name = profile["name"] if profile else _("Default")
         self.setWindowTitle(_("Profile: {name}").format(name=name))
-        self.games_card.setVisible(profile is not None)
-        self.games_card.setEnabled(available)
-        # Default cannot be renamed, deleted or bound to a game.
+        # Default cannot be renamed or deleted.
         self.more_button.setVisible(profile is not None)
         self.more_button.setEnabled(available and profile is not None)
         for action in self.profile_menu.actions():
@@ -154,7 +133,6 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
             self._keys_staged = False
         self._render_lighting(self.main, profile_changed=changed, keep_effect=self._keys_staged)
         self._render_keys(aura, changed)
-        self._render_games()
         self._fit_content()
         self._loaded = True
 
@@ -171,7 +149,6 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
         QTimer.singleShot(0, self, self._fit_content)
 
     def _discard_edits(self, _result):
-        self._cancel_running()
         self._keys_staged = False
         self._loaded = False
         self._brightness_drag = None
@@ -217,12 +194,6 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
         hold = ("kbd", value) if profile_id == self.profile_id else None
         self.main.action("set_kbd", hold=hold, brightness=value, profile=profile_id)
 
-    def fit_bindings(self):
-        """Three rows tall in the typeface of the theme in use."""
-        self.bindings.ensurePolished()
-        self.bindings.setFixedHeight(3 * (self.bindings.fontMetrics().height() + uv(5))
-                                     + 2 * self.bindings.frameWidth())
-
     def staged_aura(self):
         if not self.isVisible() or not self._keys_staged:
             return None
@@ -250,76 +221,6 @@ class ProfileEditor(SceneDialog, KeyboardLighting):
         if profile and confirm_plain(self, _("Delete"), _("Delete keyboard profile {name}?").format(
                 name=profile["name"])):
             self.main.action("kbd_profile_delete", id=profile["id"])
-
-    def _render_games(self):
-        selected = self.bindings.currentItem()
-        match = selected.data(Qt.UserRole) if selected else None
-        rows = [b["match"] for b in self.status.get("game_profiles", []) if b["profile"] == self.profile_id]
-        if rows != [self.bindings.item(i).text() for i in range(self.bindings.count())]:
-            self.bindings.clear()
-            for name in rows:
-                item = QListWidgetItem(name)
-                item.setData(Qt.UserRole, name)
-                self.bindings.addItem(item)
-                if name == match:
-                    self.bindings.setCurrentItem(item)
-        active = self.status.get("game_active")
-        now = _("now: {game}").format(game=active["match"]) if active and active["profile"] == self.profile_id else ""
-        self.game_now.setText(now)
-        self.game_now.setVisible(bool(now))
-        self._remove_enabled()
-        available = bool(self.selected_profile() and self.status.get("aura_device"))
-        self.add_executable_action.setEnabled(available)
-        self.pick_running_action.setEnabled(available and self._running_request is None)
-
-    def _remove_enabled(self, *_args):
-        self.remove_btn.setEnabled(self.bindings.currentItem() is not None)
-
-    def _bind(self, match, profile_id):
-        if profile_id is not None and profile_id == self.profile_id and self.selected_profile():
-            self.main.action("game_bind", match=match, profile=profile_id)
-
-    def add_executable(self):
-        if not self.selected_profile():
-            return
-        profile_id = self.profile_id
-        path, _filter = QFileDialog.getOpenFileName(self, _("Add executable..."))
-        if path:
-            self._bind(os.path.basename(path.replace("\\", "/")), profile_id)
-
-    def pick_running(self):
-        if not self.selected_profile():
-            return
-        token = object()
-        profile_id = self.profile_id
-        self._running_request = token
-        self.pick_running_action.setEnabled(False)
-        def done(reply):
-            if self._running_request is not token:
-                return
-            self._cancel_running()
-            if isinstance(reply, Exception):
-                QMessageBox.warning(self, _("Games"), tr_msg(str(reply)))
-                return
-            candidates = reply.get("processes", [])
-            if not candidates:
-                QMessageBox.information(self, _("Games"), _("No running programs found."))
-                return
-            match, accepted = QInputDialog.getItem(
-                self, _("Pick running game..."), _("Executable"), candidates, 0, False)
-            if accepted and match in candidates:
-                self._bind(match, profile_id)
-        run_async(lambda: self.main.call("processes"), done)
-
-    def _cancel_running(self):
-        self._running_request = None
-        if isValid(self.pick_running_action):
-            self.pick_running_action.setEnabled(bool(self.selected_profile() and self.status.get("aura_device")))
-
-    def remove_binding(self):
-        current = self.bindings.currentItem()
-        if self.selected_profile() and current is not None:
-            self.main.action("game_unbind", match=current.data(Qt.UserRole))
 
     def set_aura(self, *_args):
         self._show_color2()

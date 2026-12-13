@@ -55,17 +55,33 @@ GPU arka uçları firmware (varsayılan) ve cardwire'dır. eBPF GPU geçişi, si
 
 ## Çeviriler
 
-Tüm çeviriler [`boreas/translations.py`](boreas/translations.py) içindedir. Her İngilizce kaynak metin,
-`ORDER` sırasıyla çevirilerden oluşan bir listeye karşılık gelir.
+Çekirdek diller (`ORDER`) [`boreas/translations.py`](boreas/translations.py) içindedir. Her İngilizce
+kaynak metin, `ORDER` sırasıyla çevirilerden oluşan bir listeye karşılık gelir.
+Diğer her dil tek bir dosyadır: `boreas/locales/<kod>.py`, içinde `T = {İngilizce kaynak: çeviri}`.
+`translations.py` içindeki `EXTRA` listesindeki kodlar birleştirilir.
 
-- **Bir çeviriyi düzeltmek:** listedeki metni değiştir.
-- **Yeni dil eklemek:** dil kodunu `ORDER`'a ekle, her satıra bir çeviri ekle, dilin kendi dilindeki
-  adını [`boreas/i18n.py`](boreas/i18n.py) içindeki `LANGUAGES`'a ekle. `install.sh` içinde dört yere girer:
-  `CODES`, "Interface language" altında basılan menü, "Choose 1-N" istemi ve yazı tipi paketi gerekiyorsa font
-  uyarısı (`case "$lang"`). İlk üçünü `tests/test_i18n.py` denetler.
+- **Bir çeviriyi düzeltmek:** listedeki metni ya da dilin `boreas/locales/` içindeki dosyasını değiştir.
+  Oradaki dosyalar "Machine-translated draft" satırıyla başlar: o dili ana dili olarak konuşanların
+  düzeltmeleri çok değerli.
+- **Yeni dil eklemek** (örnek: İtalyanca, `it`):
+  1. `python3 tools/i18n.py export it it.json` her kaynak metni boş değerle, her metin için kısa bir bağlamla
+     (`_context`: yer tutucular ve metni gösteren dosyalar) ve korunacak ad ve terimlerin sözlüğüyle
+     (`_glossary`) yazar.
+  2. Değerleri doldur. `_context` ve `_glossary` olduğu gibi kalsın.
+  3. `python3 tools/i18n.py import it it.json` `boreas/locales/it.py` dosyasını yazar ve denetler.
+  4. 0 hata çıkana kadar `python3 tools/i18n.py check it`. Tam anahtar kümesini, yer tutucuları, boş değerleri,
+     baştaki ve sondaki boşlukları, alfabe karıştıran kelimeleri (Latin bir kelimede Kiril harf), uzun
+     çizgileri ve Unicode okları denetler. Kaynağın 2,5 katından uzun çeviri yalnız uyarıdır.
+  5. Kodu `boreas/translations.py` içindeki `EXTRA`'ya ekle. Kod yeniyse dilin kendi dilindeki adını
+     [`boreas/i18n.py`](boreas/i18n.py) içindeki `NAMES`'e ekle; o dili başka bir kodla anan yerel ad
+     `ALIASES`'a girer. Pencere menüleri, Ayarlar ve `install.sh` menüsü dili oradan alır.
+  6. Dil bir yazı tipi paketi gerektiriyorsa `install.sh` içindeki `case "$lang"` bloğuna yazı tipi uyarısı ve
+     [docs/install.md](docs/install.md#language-and-fonts) yazı tipi tablosuna bir satır ekle. Qt'nin kendi
+     kataloğunun adı farklıysa `boreas/gui/app.py` içindeki `QT_CATALOGS`'a ekle.
 - `{name}` gibi yer tutucuları olduğu gibi bırak.
 
-Bir metin herhangi bir dilde eksikse ya da yer tutucu bozulmuşsa `tests/test_i18n.py` başarısız olur.
+Bir metin herhangi bir dilde eksikse, yer tutucu bozulmuşsa ya da `EXTRA`'daki bir dosya yukarıdaki
+denetimlerden geçmiyorsa `tests/test_i18n.py` başarısız olur.
 
 ## Sürüm yayımlamak
 

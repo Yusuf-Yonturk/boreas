@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import time
 
@@ -13,6 +14,68 @@ MODE_COLORS = {2: "#5aa9e6", 0: "#e8e8e8", 1: "#ff5c5c"}  # Silent / Balanced / 
 
 # Updated in place when the theme changes so custom-painted widgets can read it on every paint.
 T: dict = dict(DARK)
+
+# A visible focus ring, on while gamepad navigation runs (a mouse click would show it on every button otherwise)
+FOCUS_RING = False
+
+# Good / bad state colors (a dot, a word). The darker pair keeps 4.5:1 contrast on light cards.
+STATE_COLORS = {"dark": {"good": "#3fb950", "bad": "#ff5c5c"}, "light": {"good": "#1a7f37", "bad": "#cf222e"}}
+
+
+def _private(folder: str) -> bool:
+    """A real folder (not a link) of this user that nobody else can write."""
+    try:
+        st = os.lstat(folder)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o022
+
+
+def private_dir() -> str | None:
+    """This user's own runtime folder for local sockets: XDG_RUNTIME_DIR, or a 0700 boreas-<uid> folder in the
+    temp folder when that is missing. None when neither is safe (a name someone else took first)."""
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime and os.path.isabs(runtime) and _private(runtime):
+        return runtime
+    folder = os.path.join(tempfile.gettempdir(), f"boreas-{os.getuid()}")
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    except OSError:
+        return None
+    if not _private(folder):
+        return None
+    if stat.S_IMODE(os.lstat(folder).st_mode) & 0o077:
+        try:
+            os.chmod(folder, 0o700)
+        except OSError:
+            return None
+    return folder
+
+
+def private_socket(base: str) -> str:
+    """Full path for a single-instance QLocalServer socket. A bare name would land in shared /tmp, where
+    another local user could create it first and answer in our place."""
+    folder = private_dir()
+    return os.path.join(folder, base) if folder else f"{base}-{os.getuid()}"
+
+
+def light_card(palette: dict | None = None) -> bool:
+    """The palette's cards are light (judged by the card color, so every named theme works)."""
+    c = str((palette or T).get("card", "")).lstrip("#")
+    if len(c) != 6:
+        return False
+    try:
+        r, g, b = (int(c[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        return False
+    return 0.299 * r + 0.587 * g + 0.114 * b > 140
+
+
+def state_color(kind: str, palette: dict | None = None) -> str:
+    """kind: 'good' | 'bad'; the shade follows the theme's card color."""
+    return STATE_COLORS["light" if light_card(palette) else "dark"][kind]
 
 # Design sizes follow the 592 px wide mockup; a single factor scales them down on a real screen.
 # BOREAS_SCALE=1 gives the mockup's exact size, 0.8 a smaller one.
@@ -163,6 +226,7 @@ QFrame#card {{ background:{card_bg}; border:{border}px solid {p['border']}; bord
 {both('QFrame#seg QPushButton:hover')} {{ background:{p['hover']}; }}
 {both('QFrame#seg QPushButton:checked')} {{ background:{p['segOn']}; color:{p['segOnText']}; font-weight:500;{border_override('segment_edge')} }}
 {both('QFrame#seg QPushButton:disabled')} {{ color:{p['dim']}; }}
+{both('QFrame#seg[nav="true"] QPushButton:checked')} {{ background:{p['navOn']}; color:{p['navOnText']}; }}
 
 QPushButton {{ background:{p['input']}; border:{border}px solid {p['inputBorder']}; border-radius:{radius(u(8))}px; padding:6px 16px; }}
 {both('QPushButton#btn')} {{ background:{p['input']}; border:{border}px solid {p['inputBorder']}; border-radius:{radius(u(8))}px; padding:0 {u(14)}px; font-size:{fs(15)}px; min-height:{uv(36)}px; }}
@@ -178,9 +242,6 @@ QPushButton#iconbtn:hover {{ background:{p['hover']}; }}
 QPushButton#fanbtn {{ background:transparent; border:none; border-radius:{radius(u(8))}px; padding:0 {u(12)}px; font-size:{fs(15)}px; color:{p['dim']}; }}
 QPushButton#fanbtn:hover {{ background:{p['hover']}; }}
 QPushButton#fanbtn:checked {{ background:{p['navOn']}; color:{p['navOnText']}; }}
-QPushButton#kbdmore {{ background:transparent; border:1px solid transparent; border-radius:{radius(u(8))}px; padding:0; }}
-QPushButton#kbdmore:hover {{ background:{p['hover']}; }}
-QPushButton#kbdmore:focus {{ border-color:{p['blue']}; }}
 
 {both('QComboBox')} {{ background:{p['input']}; border:{border}px solid {p['inputBorder']}; border-radius:{radius(u(8))}px; padding:0 {u(14)}px; min-height:{uv(38)}px; color:{p['text']}; }}
 {both('QComboBox:disabled')} {{ color:{p['dim']}; background:transparent; }}
@@ -201,12 +262,22 @@ QCheckBox {{ spacing:{u(12)}px; }}
 QCheckBox::indicator {{ width:{u(18)}px; height:{u(18)}px; border:{border}px solid {p['inputBorder']}; border-radius:{radius(u(5))}px; background:{p['input']}; }}
 QCheckBox::indicator:checked {{ background:{p['fill']}; border-color:{p['fill']}; image:url({check}); }}
 
+{both('QFrame#seg[nav="true"] QPushButton[keyboard="true"]')} {{ border:2px solid {p['fill']}; }}
+
 QScrollArea {{ border:none; background:transparent; }}
 QScrollBar:vertical {{ width:{u(10)}px; background:{bar_bg}; margin:0; }}
 QScrollBar::handle:vertical {{ background:{p['track']}; border-radius:{radius(u(4))}px; min-height:30px; margin:2px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:{bar_bg}; }}
-"""
+""" + (focus_ring_style(p) if FOCUS_RING else "")
+
+
+def focus_ring_style(p: dict) -> str:
+    """Marks the widget that has the focus, for moving through the window with a gamepad."""
+    ring = f"border:2px solid {p['fill']};"
+    return (f"QPushButton:focus, QFrame#card QPushButton:focus, QFrame#seg QPushButton:focus, "
+            f"QFrame#card QFrame#seg QPushButton:focus, QComboBox:focus, QFrame#card QComboBox:focus {{ {ring} }}\n"
+            f"QSlider:focus {{ {ring} border-radius:4px; }}\n")
 
 
 def scheme_pref() -> str:

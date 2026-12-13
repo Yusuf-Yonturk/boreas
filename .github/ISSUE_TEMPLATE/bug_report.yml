@@ -17,6 +17,12 @@ body:
       placeholder: CachyOS, 7.3.1-cachyos
     validations:
       required: true
+  - type: input
+    id: version
+    attributes:
+      label: Boreas version
+      description: Shown in Settings, or the release or commit you installed
+      placeholder: 0.1.18
   - type: textarea
     id: what
     attributes:
@@ -24,6 +30,12 @@ body:
       description: What did you do, what did you expect, what happened instead?
     validations:
       required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste the text from Boreas, Settings --> System information --> Diagnostics, or the output of `boreasctl diagnostics`. Read it before you post it.
+      render: text
   - type: textarea
     id: status
     attributes:

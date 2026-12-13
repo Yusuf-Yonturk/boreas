@@ -22,6 +22,8 @@ from . import __version__
 
 REPO = "Yusuf-Yonturk/boreas"
 RELEASE_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+# the beta channel: the last releases, prereleases included
+RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=10"
 CHANGELOG_URL = f"https://github.com/{REPO}/blob/main/CHANGELOG.md"
 # Written by a distribution package (install.sh, BOREAS_PACKAGED): the package manager updates
 # that copy, and installing over it from here would overwrite files the package owns.
@@ -55,15 +57,28 @@ def parse_version(text: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
+BETA_RX = re.compile(r"(\d+(?:\.\d+)*)-beta\.(\d+)", re.ASCII)
+
+
 def version_key(v: str) -> tuple:
-    """'0.10.0' → (0, 10); trailing zeros are dropped, non-numeric parts count as 0."""
+    """'0.10.0' --> ((0, 10), 1, 0); trailing zeros are dropped, non-numeric parts count as 0.
+    A beta 'X-beta.N' --> (X, 0, N): it sorts after the release before X and before X itself."""
+    text = str(v).strip().lstrip("vV")
+    rank, n = 1, 0
+    beta = BETA_RX.fullmatch(text)
+    if beta:
+        text, rank, n = beta.group(1), 0, int(beta.group(2))
     parts = []
-    for p in re.split(r"[.+-]", str(v).strip().lstrip("vV")):
+    for p in re.split(r"[.+-]", text):
         m = re.match(r"\d+", p)
         parts.append(int(m.group()) if m else 0)
     while parts and parts[-1] == 0:
         parts.pop()
-    return tuple(parts)
+    return (tuple(parts), rank, n)
+
+
+def is_beta(v: str | None) -> bool:
+    return bool(v) and BETA_RX.fullmatch(str(v).strip().lstrip("vV")) is not None
 
 
 def is_newer(remote: str | None, local: str = __version__) -> bool:
@@ -72,7 +87,7 @@ def is_newer(remote: str | None, local: str = __version__) -> bool:
 
 def tarball_url(version: str) -> str:
     """The source archive of a release tag."""
-    if not re.fullmatch(r"\d+(\.\d+)*", version or "", re.ASCII):
+    if not re.fullmatch(r"\d+(\.\d+)*(-beta\.\d+)?", version or "", re.ASCII):
         raise ValueError(f"Not a release version: {version}")
     return f"https://codeload.github.com/{REPO}/tar.gz/refs/tags/v{version}"
 
@@ -91,11 +106,47 @@ def parse_release(text: str) -> str | None:
     return tag[1:]
 
 
-def fetch_latest(timeout: float = 5.0) -> str | None:
-    req = urllib.request.Request(RELEASE_URL, headers={"User-Agent": f"boreas/{__version__}",
-                                                       "Accept": "application/vnd.github+json"})
+def parse_releases(text: str, beta: bool = False) -> str | None:
+    """The newest version in a /releases list: published stable releases, and with beta also
+    prereleases tagged vX.Y.Z-beta.N. Drafts and any other tag are skipped."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
+    best = None
+    for rel in data:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        tag = rel.get("tag_name")
+        if not isinstance(tag, str) or not re.fullmatch(r"v\d+(\.\d+)*(-beta\.\d+)?", tag, re.ASCII):
+            continue
+        version = tag[1:]
+        if rel.get("prerelease") or is_beta(version):
+            # a prerelease counts only as a beta, and a beta tag only as a prerelease
+            if not (beta and rel.get("prerelease") and is_beta(version)):
+                continue
+        if best is None or version_key(version) > version_key(best):
+            best = version
+    return best
+
+
+def fetch_latest(timeout: float = 5.0, beta: bool = False) -> str | None:
+    req = urllib.request.Request(RELEASES_URL if beta else RELEASE_URL,
+                                 headers={"User-Agent": f"boreas/{__version__}",
+                                          "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return parse_release(r.read(1024 * 1024).decode("utf-8", "replace"))
+        text = r.read(1024 * 1024).decode("utf-8", "replace")
+    return parse_releases(text, beta=True) if beta else parse_release(text)
+
+
+def release_page(version: str) -> str:
+    """Where the notes of a release are: a beta has no CHANGELOG entry yet."""
+    if is_beta(version):
+        tarball_url(version)  # a beta version and nothing else goes into the URL
+        return f"https://github.com/{REPO}/releases/tag/v{version}"
+    return CHANGELOG_URL
 
 
 def _safe_extract(tar: tarfile.TarFile, dest: str) -> None:

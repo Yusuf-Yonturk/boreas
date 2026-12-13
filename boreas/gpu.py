@@ -40,6 +40,14 @@ NO_ECO = "Eco and Optimized are not supported on this device"
 NEEDS_NVIDIA = "Eco and Optimized need an NVIDIA dGPU"
 # Firmware cannot safely detach a Radeon offload dGPU.
 NEEDS_CARDWIRE = "Eco is offered here only through the cardwire backend"
+# The PCI backend (opt-in, for laptops without dgpu_disable): Eco takes the dGPU off the PCI bus.
+PCI_NEEDS = "The PCI backend needs an NVIDIA dGPU and no display wired to it"
+# Written while the PCI backend holds the dGPU off the bus. Nothing reads it at boot: the dGPU comes
+# back with every boot and boreasd takes it off again (before the display manager starts) when the
+# saved mode is Eco. No modprobe blacklist and no udev rule: those would also catch an eGPU and do
+# not work while the driver sits in the initramfs.
+PCI_ECO_MARK = "/etc/boreas/gpu-pci-eco"
+DGPU_OUTPUT_CONNECTED = "A display is connected to the dGPU; refusing Eco"
 
 
 class GpuBusy(Exception):
@@ -56,7 +64,48 @@ class DgpuSlow(OSError):
 
 
 def supported() -> bool:
-    return hw.get_attr("dgpu_disable") is not None or hw.get_attr("gpu_mux_mode") is not None
+    if hw.get_attr("dgpu_disable") is not None or hw.get_attr("gpu_mux_mode") is not None:
+        return True
+    return gpu_engine.backend() == "pci" or pci_available()
+
+
+def _pci_offload_layout() -> bool:
+    """A built-in NVIDIA display device that is not the boot display, next to another built-in display
+    device (the iGPU that drives the panel). A desktop with one NVIDIA card never matches. One pass
+    over the PCI devices (this runs on every status on machines without dgpu_disable)."""
+    nvidia, other = [], False
+    for d in sorted(glob.glob(hw.p("/sys/bus/pci/devices/*"))):
+        device = d[len(hw.ROOT):]
+        if not (hw.read(device + "/class") or "").startswith("0x03"):
+            continue
+        if hw.read(device + "/removable") == "removable":
+            continue
+        vendor = hw.read(device + "/vendor")
+        if vendor == "0x10de":
+            nvidia.append(device)
+        elif vendor is not None:
+            other = True
+    if not nvidia or any(hw.read(d + "/boot_vga") == "1" for d in nvidia):
+        return False
+    return other
+
+
+def pci_eco_active() -> bool:
+    """The PCI backend took the dGPU off the bus and it is still gone."""
+    return os.path.exists(hw.p(PCI_ECO_MARK)) and not internal_nvidia_present()
+
+
+def pci_available() -> bool:
+    """The PCI backend can be offered: no firmware Eco switch (dgpu_disable), the display not wired to
+    the dGPU (MUX Ultimate) and a built-in NVIDIA dGPU next to the iGPU (or already off the bus for it)."""
+    if hw.get_attr("dgpu_disable") is not None:
+        return False
+    mux = hw.get_attr("gpu_mux_mode")
+    if mux is not None and mux.current == 0:
+        return False
+    if gpu_engine.backend() == "pci" and pci_eco_active():
+        return True
+    return _pci_offload_layout()
 
 
 def state() -> dict:
@@ -71,8 +120,11 @@ def state() -> dict:
             engine = gpu_engine.get().request("status")
         except OSError as exc:
             engine_error = str(exc)
+    pci = gpu_engine.backend() == "pci"
     if mux_v == 0:
         mode = ULTIMATE
+    elif pci:
+        mode = ECO if pci_eco_active() else STANDARD
     elif gpu_engine.selected():
         mode = engine["policy"] if engine else "unknown"
     elif eco_v == 1:
@@ -86,8 +138,14 @@ def state() -> dict:
     # cardwire can hide the dGPU's sysfs files in Eco. Selection keeps Eco available.
     capable = gpu_engine.selected() or eco_capable(eco_v)
     has_eco = capable and (eco is not None or gpu_engine.selected())
+    sup = supported()
+    # without dgpu_disable, the MUX and the PCI backend supported() is exactly pci_available():
+    # its answer is reused instead of a second scan of the PCI devices
+    pci_ok = sup if eco is None and mux is None and not pci else pci_available()
+    if pci:
+        has_eco = pci_ok
     cardwire_available = cardwire_installed = cardwire_active = False
-    if supported():
+    if sup:
         try:
             cardwire_installed = gpu_cardwire.installed()
             cardwire_available = gpu_cardwire.available()
@@ -112,11 +170,13 @@ def state() -> dict:
         "cardwire_available": cardwire_available,
         "cardwire_installed": cardwire_installed,
         "cardwire_active": cardwire_active,
+        "pci_available": pci_ok,
         "backend": gpu_engine.backend(),
         "backend_error": engine_error,
         "engine": engine,
         "pending_reboot": bool(pending),
         "dgpu_runtime": engine.get("runtime_status") if engine else (None if gpu_engine.selected() else dgpu_runtime_status()),
+        "dgpu": dgpu_power(engine, eco_v),
     }
 
 
@@ -391,12 +451,18 @@ def _proc_pids(nodes: list[str], budget: float | None = None) -> set[str]:
     return out
 
 
-def _nvidia_users(ignore: tuple[str, ...] = ()) -> list[str]:
-    """Processes using the dGPU device files, as "command(PID)"."""
+def _dgpu_nodes() -> list[str]:
+    """The device files of the built-in NVIDIA dGPU: /dev/nvidia* and its DRM card and render nodes."""
     nodes = glob.glob("/dev/nvidia*")
     for d in nvidia_pci_devices():
         nodes += [f"/dev/dri/{os.path.basename(x)}" for x in glob.glob(hw.p(d) + "/drm/*")
                   if os.path.basename(x).startswith(("card", "renderD"))]
+    return nodes
+
+
+def _nvidia_users(ignore: tuple[str, ...] = ()) -> list[str]:
+    """Processes using the dGPU device files, as "command(PID)"."""
+    nodes = _dgpu_nodes()
     if not nodes:
         return []
     pids = _fuser_pids(nodes)
@@ -506,9 +572,65 @@ def _restore_bridges(saved: dict[str, str]) -> None:
             pass
 
 
+def _dgpu_output_connected() -> bool:
+    """A display is plugged into a connector of the dGPU (an HDMI port wired to it)."""
+    for d in nvidia_pci_devices():
+        for status in glob.glob(hw.p(d) + "/drm/card*/card*-*/status"):
+            try:
+                with open(status) as f:
+                    if f.read().strip() == "connected":
+                        return True
+            except OSError:
+                pass
+    return False
+
+
+def _write_pci_mark() -> None:
+    path = hw.p(PCI_ECO_MARK)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("the PCI backend took the dGPU off the PCI bus for Eco\n")
+    os.replace(tmp, path)
+
+
+def set_eco_pci(enabled: bool) -> None:
+    """Eco of the PCI backend: unload the driver and remove the dGPU from the bus (the same detach
+    step as firmware Eco, without dgpu_disable); leaving Eco scans the bus again."""
+    if enabled:
+        if pci_eco_active():
+            return
+        if not pci_available():
+            raise ValueError(PCI_NEEDS)
+        if _dgpu_output_connected():
+            raise ValueError(DGPU_OUTPUT_CONNECTED)
+        _detach_dgpu()  # GpuBusy: postponed like firmware Eco
+        try:
+            _write_pci_mark()
+        except OSError:
+            _attach_dgpu()
+            raise
+        return
+    had_mark = os.path.exists(hw.p(PCI_ECO_MARK))
+    try:
+        os.remove(hw.p(PCI_ECO_MARK))
+    except FileNotFoundError:
+        pass
+    if internal_nvidia_present() or not (had_mark or nvidia_dgpu_expected()):
+        return
+    saved = _wake_bridges()
+    try:
+        _attach_dgpu()
+    finally:
+        _restore_bridges(saved)
+
+
 def set_eco(enabled: bool) -> None:
     if gpu_engine.selected():
         gpu_engine.get().set_eco(enabled)
+        return
+    if gpu_engine.backend() == "pci":
+        set_eco_pci(enabled)
         return
     cur = hw.get_attr("dgpu_disable")
     if cur is None:
@@ -561,3 +683,75 @@ def set_mux(ultimate: bool) -> None:
         if eco is not None and eco.current == 1:
             raise ValueError("Could not turn off Eco, did not switch to Ultimate")
     hw.set_attr("gpu_mux_mode", 0 if ultimate else 1)
+
+
+# ---- dGPU power state (indicator and recovery) ---------------------------------
+
+ACTIVE, ASLEEP, OFF, MISSING, UNKNOWN = "active", "asleep", "off", "missing", "unknown"
+# modinfo is a process start: its answer is kept this long, since status() asks every second
+DRIVER_CACHE_SECONDS = 30
+_driver_cache: tuple[float, bool] | None = None
+
+
+def _driver_installed_cached() -> bool:
+    global _driver_cache
+    now = time.monotonic()
+    if _driver_cache is None or now - _driver_cache[0] >= DRIVER_CACHE_SECONDS:
+        _driver_cache = (now, nvidia_driver_installed())
+    return _driver_cache[1]
+
+
+def _sleep_state(runtime: str | None, pci_power: str | None) -> str:
+    if runtime == "active":
+        return ACTIVE
+    if runtime == "suspended" or (pci_power or "").startswith("D3"):
+        return ASLEEP
+    return UNKNOWN
+
+
+def dgpu_power(engine: dict | None = None, dgpu_disable: int | None = None) -> dict | None:
+    """Power state of the built-in NVIDIA dGPU from sysfs (or cardwire's status); nothing here wakes it.
+
+    state: active | asleep | off (Eco) | missing (switched on but not on the PCI bus) | unknown.
+    None when there is no NVIDIA dGPU to talk about (no dGPU, or a Radeon one)."""
+    if gpu_engine.selected() and engine:
+        runtime, pci_power = engine.get("runtime_status"), engine.get("power_state")
+        if engine.get("policy") == ECO and (pci_power or "").startswith("D3cold"):
+            state_ = OFF
+        else:
+            state_ = _sleep_state(runtime, pci_power)
+        return {"state": state_, "pci_power": pci_power, "runtime": runtime, "present": None,
+                "missing": False, "recoverable": False}
+    for d in nvidia_pci_devices():
+        if (hw.read(d + "/class") or "").startswith("0x03"):
+            runtime, pci_power = hw.read(d + "/power/runtime_status"), hw.read(d + "/power_state")
+            return {"state": _sleep_state(runtime, pci_power), "pci_power": pci_power, "runtime": runtime,
+                    "present": True, "missing": False, "recoverable": False}
+    if gpu_engine.selected():
+        return None  # cardwire did not answer (or Ultimate without its status): nothing to judge
+    if dgpu_disable == 1 or os.path.exists(hw.p(PCI_ECO_MARK)):
+        # firmware Eco, or the PCI backend's Eco took it off the bus (no dGPU seen above): off, not missing
+        return {"state": OFF, "pci_power": None, "runtime": None, "present": False, "missing": False,
+                "recoverable": False}
+    # the cheap file checks first: modinfo only runs where Boreas took a dGPU off the bus before
+    if os.path.exists(hw.p(DGPU_SEEN)) and not other_dgpu_present() and _driver_installed_cached():
+        return {"state": MISSING, "pci_power": None, "runtime": None, "present": False, "missing": True,
+                "recoverable": True}
+    return None
+
+
+# nvidia-powerd reads the firmware's TGP limits when it starts: a changed nv_* value needs a restart
+POWERD = "nvidia-powerd.service"
+POWERD_TIMEOUT = 10
+
+
+def refresh_powerd() -> bool:
+    """try-restart nvidia-powerd if it runs. True when it was restarted."""
+    try:
+        if subprocess.run(["systemctl", "is-active", "--quiet", POWERD], capture_output=True,
+                          timeout=POWERD_TIMEOUT).returncode != 0:
+            return False
+        return subprocess.run(["systemctl", "try-restart", POWERD], capture_output=True,
+                              timeout=POWERD_TIMEOUT).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
