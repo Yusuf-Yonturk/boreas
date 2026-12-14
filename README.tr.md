@@ -1,11 +1,11 @@
-![Boreas: Linux için ASUS laptop kontrolü](docs/banner.png)
+![Boreas: Linux için ASUS ROG ve TUF kontrol uygulaması](docs/banner.png)
 
 **ASUS ROG ya da TUF dizüstünüzü Linux'ta tek küçük pencereden yönetin.**
 
 [English](README.md) · **Türkçe** · [Web sitesi](https://yusufyonturk.com/boreas/)
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Boreas ana penceresi, açık ve koyu temada. Mod, GPU modu, klavye efekti ve şarj limiti değişiyor.">
+  <img src="docs/demo.gif" alt="Boreas ana penceresi farklı temalarda; Fanlar ve güç sayfası sekmeleri geziyor: Güç, İşlemci ve Ekran kartı.">
 </p>
 
 ## Nedir

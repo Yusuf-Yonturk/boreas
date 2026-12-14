@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Renders docs/demo.gif: the real window three times (main page light and dark, Fans and power), drawn off screen side by side, stepping through a short tour.
+"""Renders docs/demo.gif: the real window three times (main page light and dark, Fans and power with its tabs), drawn off screen side by side, stepping through a short tour.
 
     python3 tools/demo-gif.py [output.gif]
 
@@ -19,7 +19,13 @@ import sys
 import tempfile
 import time
 
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# a large virtual screen: the window is never taller than most of the screen, and the offscreen
+# platform's own screen is too small for the full window
+_SCREEN = os.path.join(tempfile.gettempdir(), "boreas-demo-screen.json")
+with open(_SCREEN, "w") as _f:
+    _f.write('{"synchronousWindowSystemEvents": true, "windowFrameMargins": false, "screens": [{"name": "demo",'
+             ' "x": 0, "y": 0, "width": 3840, "height": 2160, "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}]}')
+os.environ.setdefault("QT_QPA_PLATFORM", f"offscreen:configfile={_SCREEN}")
 os.environ["QT_SCALE_FACTOR"] = "2"        # drawn at twice the size, scaled down smoothly afterwards
 os.environ["BOREAS_SCALE"] = "1"
 os.environ["BOREAS_THEME"] = "dark"
@@ -28,11 +34,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen  # noqa: E402
-from PySide6.QtWidgets import QApplication, QScrollArea  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from boreas import client, i18n  # noqa: E402
 from boreas.gui import app as A  # noqa: E402
-from boreas.gui.common import apply_theme  # noqa: E402
+from boreas.gui.common import T, apply_theme  # noqa: E402
 
 WINDOW = (570, 950)       # logical size of each window
 CANVAS = (1500, 847)      # size of a frame, 16:9 like a screenshot of the three windows
@@ -41,6 +47,10 @@ RADIUS = 16               # corners of a window
 CORNER = 30               # corners of the frame itself; outside them the GIF is transparent
 KEY = (0, 255, 0)         # painted outside those corners, then marked as the transparent color
 READS = {"status", "get_mode"}
+# one theme per window, left to right; the tour moves to the next three at each step
+LOOKS = (("nord", "rog", "paper"), ("synthwave", "north-wind", "catppuccin"), ("sand", "cyberpunk", "glacier"),
+         ("tokyo-night", "tuf", "porcelain"), ("gruvbox", "vaporwave", "arctic"), ("ember", "blueprint", "mint"),
+         ("aurora", "racing", "lilac"), ("pine", "holographic", "frost"))
 
 
 class Tour:
@@ -56,6 +66,7 @@ class Tour:
         self.more = self.window()              # right: Fans and power, dark, following the same status
         self.windows = (self.main, self.side, self.more)
         self.frames: list[tuple[QImage, int]] = []
+        self.look = LOOKS[0]
         self.pump(1.0)
         self.more.status = copy.deepcopy(self.state)   # the page opens only once a status has arrived
         self.more.open_fans()
@@ -73,6 +84,9 @@ class Tour:
             return copy.deepcopy(self.state)
         if cmd == "get_mode":
             return copy.deepcopy(self.modes[kw["mode"]])
+        if cmd == "gpu_live":
+            # the tour reaches the Graphics card tab after switching to Eco: the dGPU is off
+            return {"awake": False}
         raise A.DaemonError(f"not sent to the service by the demo: {cmd}")
 
     def pump(self, seconds: float):
@@ -97,15 +111,15 @@ class Tour:
         self.pump(0.8)
 
     def frame(self, ms: int, tap=None):
-        """One frame: the windows side by side on a gradient with rounded corners. tap = (window, point)."""
-        # the theme belongs to the whole application, so the main page is drawn while it is light
-        apply_theme(self.qa, "light")
-        self.pump(0.1)
-        shots = {self.main: self.main.grab().toImage()}
-        apply_theme(self.qa, "dark")
-        self.pump(0.1)
-        for win in (self.side, self.more):
+        """One frame: the windows side by side on a gradient with rounded corners. tap = (window, point).
+        Each window is drawn in its own theme from self.look; the theme belongs to the whole
+        application, so they are drawn one after another."""
+        shots, light = {}, {}
+        for win, theme in zip(self.windows, self.look):
+            apply_theme(self.qa, theme)
+            self.pump(0.2)
             shots[win] = win.grab().toImage()
+            light[win] = QColor(T["win"]).lightness() > 128
         w, h = CANVAS
         out = QImage(w * 2, h * 2, QImage.Format_RGB32)
         p = QPainter(out)
@@ -129,9 +143,9 @@ class Tour:
             p.restore()
             if tap is not None and tap[0] is win:    # where the next click lands
                 c = QPointF(x + tap[1].x() * scale, MARGIN + tap[1].y() * scale)
-                light = win is self.main             # a dark ring on the light page, a light one on the dark
-                p.setBrush(QColor(20, 30, 60, 50) if light else QColor(255, 255, 255, 70))
-                p.setPen(QPen(QColor(20, 30, 60, 200) if light else QColor(255, 255, 255, 220), 2))
+                on_light = light[win]               # a dark ring on a light theme, a light one on a dark
+                p.setBrush(QColor(20, 30, 60, 50) if on_light else QColor(255, 255, 255, 70))
+                p.setPen(QPen(QColor(20, 30, 60, 200) if on_light else QColor(255, 255, 255, 220), 2))
                 p.drawEllipse(c, 12, 12)
             x += ww + GAP
         p.end()
@@ -150,8 +164,10 @@ class Tour:
         win = widget.window()
         return win, QPointF(widget.mapTo(win, widget.rect().center()))
 
-    def click(self, widget, hold_ms: int, **changes):
+    def click(self, widget, hold_ms: int, look=None, **changes):
         self.frame(350, tap=self.at(widget))
+        if look:
+            self.look = look
         self.show(**changes)
         self.frame(hold_ms)
 
@@ -167,9 +183,9 @@ class Tour:
                   kbd={"brightness": 2, "max": 3}, profile="balanced")
         self.frame(1300)
         # a mode change on the left; the page on the right follows it with that mode's curves and limits
-        self.click(self.segment(w.mode_seg, 1), 1500, mode=1, mode_ac=1, temps__cpu=74,
+        self.click(self.segment(w.mode_seg, 1), 1500, LOOKS[1], mode=1, mode_ac=1, temps__cpu=74,
                    fans={"cpu": 4600, "gpu": 4900}, profile="performance")
-        self.click(self.segment(w.mode_seg, 2), 1400, mode=2, mode_ac=2, temps__cpu=49,
+        self.click(self.segment(w.mode_seg, 2), 1400, LOOKS[2], mode=2, mode_ac=2, temps__cpu=49,
                    fans={"cpu": 1900, "gpu": 2100}, profile="low-power")
         if self.state.get("gpu"):
             eco = self.segment(w.gpu_seg, "eco")
@@ -177,25 +193,27 @@ class Tour:
             self.state["gpu"]["mode"] = "eco"
             if self.state["gpu"].get("engine"):
                 self.state["gpu"]["engine"]["policy"] = "eco"
+                self.state["gpu"]["engine"]["users"] = []
+            if isinstance(self.state["gpu"].get("dgpu"), dict):
+                self.state["gpu"]["dgpu"]["state"] = "off"
+            self.state.get("temps", {}).pop("gpu", None)
+            self.look = LOOKS[3]
             self.show(gpu_target="eco")
             self.frame(1100)
         aura = dict(self.state.get("aura") or {"color": [255, 85, 0], "speed": "normal", "zones": None})
         for mode, extra in (("breathe", {"color2": [0, 110, 255]}), ("star", {"color2": None}),
                             ("heatmap", {"color2": None})):
             if mode in (self.state.get("aura_modes") or ()):
-                self.click(w.aura_mode, 900, aura={**aura, "mode": mode, **extra})
-        # down the page on the right, to the power limits and the charge limit at its end
-        bar = more.fans_window.findChild(QScrollArea).verticalScrollBar()
-        for step in range(1, 7):
-            bar.setValue(round(bar.maximum() * step / 6))
-            self.pump(0.05)
-            self.frame(90 if step < 6 else 1000)
-        self.frame(350, tap=self.at(more.charge))
-        for limit in (75, 70, 65, 60):
-            self.state["battery"]["limit"] = limit
-            more.charge.setValue(limit)
-            self.pump(0.05)
-            self.frame(110 if limit > 60 else 1700)
+                self.click(w.aura_mode, 900, LOOKS[4], aura={**aura, "mode": mode, **extra})
+        # through the tabs of the page on the right: Power, Processor, Graphics card, back to Fans
+        page = more.fans_window
+        tabs = page.visible_tabs()
+        for i, key in enumerate(tabs[1:] + tabs[:1]):
+            self.frame(350, tap=self.at(page.tab_buttons[key]))
+            self.look = LOOKS[(5 + i) % len(LOOKS)]
+            page._select_tab(key)
+            self.pump(0.3)
+            self.frame(1300 if key != tabs[0] else 1700)
         self.state = base
 
     def save(self, path: str):

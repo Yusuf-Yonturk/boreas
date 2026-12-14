@@ -1,11 +1,11 @@
-![Boreas: ASUS laptop control for Linux](docs/banner.png)
+![Boreas: ASUS ROG and TUF control app for Linux](docs/banner.png)
 
 **Control your ASUS ROG or TUF laptop on Linux from one small window.**
 
 **English** · [Türkçe](README.tr.md) · [Website](https://yusufyonturk.com/boreas/)
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Boreas main window in light and dark theme. Mode, GPU mode, keyboard effect and charge limit change.">
+  <img src="docs/demo.gif" alt="Boreas main window in different themes, and the Fans and power page going through its tabs: Power, Processor and Graphics card.">
 </p>
 
 ## What it is
