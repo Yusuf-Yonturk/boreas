@@ -69,16 +69,20 @@ Depo, NixOS modülü olan bir flake: onu sistem flake'inize ekleyip `services.bo
 - CPU güç limitleri, NVIDIA Dynamic Boost ve GPU sıcaklık hedefi.
 - Desteklenen dizüstülerde her mod için 75-95 °C arası CPU sıcaklık hedefi. Desteklenen AMD Ryzen'de bunu CPU kendisi tutar (SMU).
 - Pilde ya da prizde modun kendiliğinden değişmesi.
-- ROG tuşuyla Boreas'ı açma ya da mod değiştirme; çekirdek değiştirmiyorsa fan tuşuyla mod değiştirme.
+- ROG tuşu ve Aura tuşu (Fn+F4, varsayılan kapalı) için eylemler: Boreas'ı açma, sonraki mod, mikrofonu ya da hoparlörü kapatma, kamera, dokunmatik yüzey, overdrive, yenileme hızı, klavye parlaklığı, sonraki efekt. Çekirdek değiştirmiyorsa fan tuşuyla mod değiştirme.
+- Kamera, dokunmatik yüzey, açılış sesi, uyku türü ve kapak kapalıyken çalışmaya devam etme anahtarları.
 - GPU modları: Eco, Standart, Optimized ve Ultimate. cardwire ile Smart.
 - Aura klavye efektleri ve parlaklığı. Aura'sı olmayan TUF modellerinde tek renk klavye ışığı.
 - Her tuşa ayrı sabit renk; şimdilik Strix 17 (G713 / G733P) klavye düzeninde.
-- Klavye profilleri: kaydedip aralarında geçtiğiniz ışık ayarları ve oyun çalışırken kendiliğinden uygulanan oyuna özel profil.
+- Klavye profilleri: kaydedip aralarında geçtiğiniz ışık ayarları.
+- Oyunlar: bir oyuna ya da bütün oyunlara (Steam, Heroic, Lutris, Proton) bir mod ve bir klavye profili. Oyun kapanınca önceki mod geri gelir.
 - CPU sıcaklığını, GPU modunu ya da pili izleyen klavye rengi.
-- Pil şarj limiti.
+- Ekran kartı: dGPU uyanıkken canlı saat hızları, güç, sıcaklık ve VRAM; her mod için saat ofsetleri ve güç limiti (varsayılan kapalı); dGPU'yu uyanık tutan uygulamalar ve onları kapatıp hemen geçiş yapan bir pencere.
+- Pil şarj limiti, bir kerelik tam şarj ve pilin sağlığı, döngü sayısı, watt-saati ve kalan süresi.
+- Son 5 dakikanın grafiklerini gösteren canlı izleme, sistem bilgisi penceresi ve hata bildirimi için ayıklanmış tanılama metni.
 - Yenileme hızı ve panel overdrive. Yenileme hızı KDE, GNOME 48+, Hyprland, sway ve öbür wlroots masaüstlerinde ve X11'de çalışır.
 - Sesle yazdırma: bir kısayolu basılı tutup konuşun, metin yazdığınız yere yazılsın. Tanıma whisper.cpp ile bilgisayarınızda yapılır. Siz açana kadar kapalıdır.
-- Ekran klavyesi (ABD ve Türkçe tuş etiketleri) ve pencerede oyun koluyla gezinme; ikisi de Ayarlar, Masaüstü kartında. Klavye için `/dev/uinput` yazma izni gerekir; Boreas bu izni değiştirmez.
+- Ekran klavyesi (ABD ve Türkçe tuş etiketleri) ve pencerede oyun koluyla gezinme; ikisi de Ayarlar'ın Ses ve masaüstü sekmesinde. Klavye için `/dev/uinput` yazma izni gerekir; Boreas bu izni değiştirmez.
 - PipeWire üzerinden gürültü engelleme, ekolayzır, yankı, yankılanma ve ses perdesi sunan sanal mikrofon. Siz açana kadar kapalıdır.
 - 11 temel dil ve makineyle çevrilmiş 27 dil daha, Açık ve Koyu'ya ek 60 tema, uygulama içinden güncelleme.
 
@@ -134,7 +138,7 @@ BOREAS_LANG=ja boreas      # dil
 
 `BOREAS_THEME` yalnız tema düğmesi Otomatik'teyken çalışır.
 
-Sağ üstteki **Fanlar ve güç** düğmesi fan eğrilerini, güç limitlerini ve pil ayarlarını açar. Geri dönmek için yine basın.
+Sağ üstteki **Fanlar ve güç** düğmesi Fanlar, Güç, İşlemci ve Ekran kartı sekmelerinin olduğu sayfayı açar. Geri dönmek için yine basın. Diğer ayarlar **Ayarlar** penceresindedir.
 
 ## GPU modları
 

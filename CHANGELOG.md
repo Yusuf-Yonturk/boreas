@@ -5,7 +5,7 @@ Newest version first.
 
 ## 0.1.18
 
-- **A Settings page with tabs.** Fans and power, Processor and Graphics card are tabs of one page; the window keeps its height and the tabs scroll. Each mode can set CPU Boost, the energy preference, the ASUS profile it starts from, active CPU threads, a fan response speed and a command to run when it starts
+- **Tabs.** The Fans and power page has the tabs Fans, Power, Processor and Graphics card, and the Settings window has the tabs Automation, Battery and hardware, Keyboard, Voice and desktop, and Appearance; the window keeps its height and the tabs scroll. Each mode can set CPU Boost, the energy preference, the ASUS profile it starts from, active CPU threads, a fan response speed and a command to run when it starts
 - **Graphics card.** Live clocks, power, temperature and VRAM while the dGPU is awake; clock offsets and a power limit per mode (off by default); the apps that keep the dGPU awake, with a window to close them and switch at once
 - **Games.** A mode and a keyboard profile per game or for every game (Steam, Heroic, Lutris, Proton); the earlier mode comes back when the game exits
 - **Battery.** Health, cycles, watt-hours and time left, a one-time full charge, a keyboard profile on battery and a separate mode on a USB-C charger

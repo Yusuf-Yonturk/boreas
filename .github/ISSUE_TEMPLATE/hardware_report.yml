@@ -36,7 +36,7 @@ body:
     attributes:
       label: Boreas version
       description: Shown at the bottom of the window, or the release or commit you installed
-      placeholder: 0.1.7
+      placeholder: 0.1.18
     validations:
       required: true
   - type: checkboxes

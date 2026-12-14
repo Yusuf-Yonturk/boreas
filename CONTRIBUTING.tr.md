@@ -10,6 +10,7 @@ memnuniyetle karşılanır.
 Bir [issue](../../issues/new/choose) aç ve şunları ekle:
 
 - laptop modeli (örn. `ROG Strix G713PV`), dağıtım ve çekirdek sürümü (`uname -r`)
+- tanılama metni: Ayarlar --> Görünüm --> Sistem bilgisi --> Tanılama ya da `boreasctl diagnostics` (paylaşmadan önce oku)
 - `boreasctl status` çıktısı
 - servis kayıtları: `journalctl -u boreasd -b --no-pager | tail -n 100`
 - cardwire sorunları için sürümü ve kayıtları: `journalctl -u cardwired -b --no-pager | tail -n 100`
@@ -39,7 +40,7 @@ python3 -m boreas.gui.app               # arayüzü kaynaktan çalıştır (serv
 Gereksinimler: Python 3.11+ ve PySide6. Servis (`boreas/daemon.py`) yalnızca standart kütüphaneyi
 kullanır; lütfen böyle kalsın.
 
-GPU arka uçları firmware (varsayılan) ve cardwire'dır. eBPF GPU geçişi, sistem D-Bus'ı üzerinden resmî
+GPU arka uçları firmware (varsayılan), cardwire ve `dgpu_disable` olmayan dizüstüler için isteğe bağlı PCI arka ucudur. eBPF GPU geçişi, sistem D-Bus'ı üzerinden resmî
 `cardwired` servisini kullanır. cardwire'ı ayrıca kur; kurulum ve donanım testlerinin sınırları için
 [GPU arka uçlarına](docs/gpu-engine.md) bak.
 
@@ -90,6 +91,10 @@ denetimlerden geçmiyorsa `tests/test_i18n.py` başarısız olur.
 3. `v<sürüm>` etiketini gönder.
 4. Hemen ardından sürümü kendi hesabınla taslak olarak oluştur:
    `gh release create v<sürüm> --verify-tag --draft --title "Boreas <sürüm>"`.
+5. `packaging/aur/boreas/PKGBUILD` ve `packaging/aur/boreas-smu-dkms/PKGBUILD` içinde `pkgver`'i ve tar
+   dosyasının `sha256sums` değerini (modül değiştiyse `boreas-smu-dkms>=` bağımlılığını da) güncelleyip
+   `main`'e birleştir. Ardından `packaging/repo/publish.sh --repo-dir <boreas-repo> --key <anahtar>` çalıştır,
+   pacman deposunu commit'leyip gönder; betik kendisi bir şey göndermez.
 
 Sürüm işi çalıştığında hiç sürüm yoksa CI taslağı kendisi oluşturur.
 CI notları CHANGELOG.md'den doldurur ve sürümü yayımlar.

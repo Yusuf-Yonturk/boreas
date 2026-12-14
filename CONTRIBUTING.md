@@ -9,6 +9,7 @@ Thanks for helping! Bug reports, support for new laptop models, translations and
 Open an [issue](../../issues/new/choose) and include:
 
 - laptop model (e.g. `ROG Strix G713PV`), distribution and kernel version (`uname -r`)
+- the diagnostics text: Settings --> Appearance --> System information --> Diagnostics, or `boreasctl diagnostics` (read it before you post it)
 - the output of `boreasctl status`
 - service logs: `journalctl -u boreasd -b --no-pager | tail -n 100`
 - for cardwire issues, its version and logs: `journalctl -u cardwired -b --no-pager | tail -n 100`
@@ -38,7 +39,7 @@ python3 -m boreas.gui.app               # run the UI from the source tree (the s
 You need Python 3.11 or newer and PySide6.
 The service (`boreas/daemon.py`) uses only the standard library. Please keep it that way.
 
-The GPU backends are firmware, the default, and cardwire.
+The GPU backends are firmware, the default, cardwire, and the opt-in PCI backend for laptops without `dgpu_disable`.
 eBPF GPU switching uses the official `cardwired` daemon over system D-Bus. Install cardwire separately.
 Setup and hardware test limits are in [GPU backends](docs/gpu-engine.md).
 
@@ -87,6 +88,10 @@ The codes in `EXTRA` in `translations.py` are the ones merged in.
 3. Push the tag `v<version>`.
 4. Right away, create the release as a draft under your account:
    `gh release create v<version> --verify-tag --draft --title "Boreas <version>"`.
+5. Set `pkgver` and the tarball's `sha256sums` in `packaging/aur/boreas/PKGBUILD` and
+   `packaging/aur/boreas-smu-dkms/PKGBUILD` (and the `boreas-smu-dkms>=` dependency when the module
+   changed) and merge to `main`. Then run `packaging/repo/publish.sh --repo-dir <boreas-repo> --key <key>`
+   and commit and push the pacman repository; the script itself pushes nothing.
 
 If no release exists when the release job runs, CI creates the draft itself.
 CI fills in the notes from CHANGELOG.md and publishes the release.

@@ -69,16 +69,20 @@ The repository is a flake with a NixOS module: add it to your system flake and s
 - CPU power limits, NVIDIA Dynamic Boost and the GPU temperature target.
 - A CPU temperature target of 75-95 °C for each mode, on supported laptops. On supported AMD Ryzen the CPU holds it itself (SMU).
 - Automatic mode change on battery or AC.
-- ROG key to open Boreas or change modes; fan key to change modes when the kernel does not.
+- ROG key and Aura key (Fn+F4, off by default) actions: open Boreas, next mode, mute the microphone or speakers, camera, touchpad, overdrive, refresh rate, keyboard brightness, next effect. Fan key to change modes when the kernel does not.
+- Switches for the camera, touchpad, boot sound, sleep type and keep running with the lid closed.
 - GPU modes: Eco, Standard, Optimized and Ultimate. Smart with cardwire.
 - Aura keyboard effects and brightness. One keyboard color on TUF models without Aura.
 - Static per-key colors, for the Strix 17 (G713 / G733P) layout for now.
-- Keyboard profiles: saved lighting you switch between, and a profile per game that applies while the game runs.
+- Keyboard profiles: saved lighting you switch between.
+- Games: a mode and a keyboard profile for one game or for every game (Steam, Heroic, Lutris, Proton). The earlier mode comes back when the game exits.
 - A keyboard color that follows the CPU temperature, the GPU mode or the battery.
-- Battery charge limit.
+- Graphics card: live clocks, power, temperature and VRAM while the dGPU is awake; clock offsets and a power limit per mode (off by default); the apps that keep the dGPU awake, with a window to close them and switch at once.
+- Battery charge limit, a one-time full charge, and the battery's health, cycles, watt-hours and time left.
+- A live monitor with graphs of the last 5 minutes, a system information window and a scrubbed diagnostics text for bug reports.
 - Refresh rate and panel overdrive. Refresh rate works on KDE, GNOME 48+, Hyprland, sway and other wlroots desktops, and X11.
 - Dictation: hold a shortcut, speak, and the text is typed where you are writing. Recognition runs on your computer with whisper.cpp. Off until you turn it on.
-- An on-screen keyboard (US and Turkish labels) and gamepad navigation in the window, both in Settings, Desktop. The keyboard needs write access to `/dev/uinput`; Boreas does not change its permissions.
+- An on-screen keyboard (US and Turkish labels) and gamepad navigation in the window, both in Settings, Voice and desktop. The keyboard needs write access to `/dev/uinput`; Boreas does not change its permissions.
 - A virtual microphone with noise suppression, an equalizer, echo, reverb and voice pitch, through PipeWire. Off until you turn it on.
 - 11 core languages and 27 more machine-translated ones, 60 themes besides Light and Dark, and updates from inside the app.
 
@@ -134,7 +138,7 @@ BOREAS_LANG=ja boreas      # language
 
 `BOREAS_THEME` works only while the theme button is on Auto.
 
-The **Fans and power** button in the top right opens fan curves, power limits and battery settings. Press it again to go back.
+The **Fans and power** button in the top right opens a page with the tabs Fans, Power, Processor and Graphics card. Press it again to go back. The other settings are in the **Settings** window.
 
 ## GPU modes
 

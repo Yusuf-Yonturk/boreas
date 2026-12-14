@@ -160,7 +160,7 @@ The repository is a flake with a NixOS module. See [nixos.md](nixos.md).
 - On first start the service takes over the current charge limit, keyboard brightness, panel overdrive, mode and GPU mode.
 - Fan curves and power limits set by another tool are not taken over. The mode starts with the firmware fan curves, the firmware power limits and the default CPU Boost policy.
 - `boreasd` runs as root. It listens on `/run/boreas.sock`, which belongs to the `wheel` group.
-- The service makes no network connections. The tray app asks GitHub for the latest release. To turn that off, see [Updating](#updating).
+- The service makes no network connections. The tray app asks GitHub for the latest release. Updates and files sends the model code to rog.asus.com for the BIOS list, and Dictation downloads its model from Hugging Face only when you press Download. To turn the update check off, see [Updating](#updating).
 - Settings live in `/etc/boreas/config.json`.
 
 ## Handing the power profile back to the desktop
@@ -241,7 +241,7 @@ and is not shown for a copy installed by a package.
 - The first beta can only be installed by a copy whose helper already knows the beta tag form, that is
   a copy updated to the stable release that brought this switch. Older copies update to that stable
   release first.
-- The `boreas-git` AUR package turns a beta version into `0.1.18beta2` for pacman, which sorts before
+- The `boreas-git` package (`packaging/aur/boreas-git`) turns a beta version into `0.1.18beta2` for pacman, which sorts before
   `0.1.18`.
 
 ### System files

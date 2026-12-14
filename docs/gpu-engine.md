@@ -1,6 +1,6 @@
 # GPU backends
 
-Boreas has two GPU backends: firmware (the default) and cardwire for eBPF GPU switching.
+Boreas has three GPU backends: firmware (the default), cardwire for eBPF GPU switching, and an opt-in PCI backend for laptops without `dgpu_disable` (untested on real hardware).
 
 ## Firmware
 
