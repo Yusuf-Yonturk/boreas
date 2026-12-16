@@ -1,6 +1,6 @@
 ![Boreas: ASUS ROG and TUF control app for Linux](docs/banner.png)
 
-**Control your ASUS ROG or TUF laptop on Linux from one small window.**
+**The ASUS Linux app:** control your ASUS laptop on Linux from one small window.
 
 **English** · [Türkçe](README.tr.md) · [Website](https://yusufyonturk.com/boreas/)
 
@@ -10,7 +10,7 @@
 
 ## What it is
 
-Boreas is an Armoury Crate alternative for ASUS ROG and TUF laptops on Linux.
+Boreas is an Armoury Crate alternative for ASUS laptops on Linux.
 It is free and open source.
 It runs on the kernel's asus-wmi and asus-armoury drivers. Developers from [asus-linux.org](https://asus-linux.org) extended asus-wmi and wrote asus-armoury.
 Boreas is one system service (`boreasd`) and a tray app (`boreas`). It replaces asusd, supergfxd and rog-control-center.

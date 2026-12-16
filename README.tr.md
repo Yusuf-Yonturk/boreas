@@ -1,6 +1,6 @@
 ![Boreas: Linux için ASUS ROG ve TUF kontrol uygulaması](docs/banner.png)
 
-**ASUS ROG ya da TUF dizüstünüzü Linux'ta tek küçük pencereden yönetin.**
+**Linux için ASUS uygulaması:** ASUS dizüstünüzü Linux'ta tek küçük pencereden yönetin.
 
 [English](README.md) · **Türkçe** · [Web sitesi](https://yusufyonturk.com/boreas/)
 
@@ -10,7 +10,7 @@
 
 ## Nedir
 
-Boreas, Linux'ta ASUS ROG ve TUF dizüstüler için bir Armoury Crate alternatifidir.
+Boreas, Linux'ta ASUS dizüstüler için bir Armoury Crate alternatifidir.
 Özgür ve açık kaynaktır.
 Çekirdeğin asus-wmi ve asus-armoury sürücüleriyle çalışır. [asus-linux.org](https://asus-linux.org) geliştiricileri asus-wmi'yi genişletti ve asus-armoury'yi yazdı.
 Boreas bir sistem servisi (`boreasd`) ve bir tepsi uygulamasından (`boreas`) oluşur. asusd, supergfxd ve rog-control-center'ın yerini alır.
