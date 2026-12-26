@@ -30,15 +30,58 @@ donanıma yazar. Modelin henüz denenmediyse riskli bir şeyi değiştirmeden ö
 
 ## Kaynaktan çalıştırma
 
+Boreas iki parçadan oluşur. **Pencere** (`boreas/gui/`) senin kullanıcınla çalışır. **Servis** (`boreas/daemon.py`) root
+olarak çalışır ve donanıma yazan tek parçadır. Bir değişikliği nasıl deneyeceğin, hangi parçayı değiştirdiğine bağlıdır.
+
+Python 3.11 ya da daha yenisi ve PySide6 gerekir.
+
+### 1. Kodu indir
+
 ```bash
-python3 -m unittest discover -s tests   # sahte sysfs ağacıyla; root ve ASUS laptop gerekmez
-QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests   # ekran olmadan
-sudo ./install.sh                       # çalışma kopyanı kur
-python3 -m boreas.gui.app               # arayüzü kaynaktan çalıştır (servis çalışıyor olmalı)
+git clone https://github.com/KULLANICI-ADIN/boreas.git   # kendi fork'un
+cd boreas
 ```
 
-Gereksinimler: Python 3.11+ ve PySide6. Servis (`boreas/daemon.py`) yalnızca standart kütüphaneyi
-kullanır; lütfen böyle kalsın.
+Aşağıdaki bütün komutları bu klasörde çalıştır.
+
+### 2. Testleri çalıştır
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+Testler sahte donanım dosyaları olan bir klasör kullanır, laptopuna hiç dokunmaz. Root ya da ASUS laptop gerekmez.
+Ekran yoksa, örneğin SSH ile bağlandıysan, komutun başına `QT_QPA_PLATFORM=offscreen` ekle.
+
+### 3. Penceredeki bir değişikliği dene
+
+1. Henüz yapmadıysan Boreas'ı kur ve etkinleştir. Pencere, çalışan servise ihtiyaç duyar.
+2. Açık Boreas penceresinde **Çıkış**'a bas. X ile kapatmak onu yalnızca tepsiye gizler; ikinci kez başlatınca yine o eski
+   pencere gelir.
+3. Pencereyi kendi klasöründen başlat:
+
+   ```bash
+   python3 -m boreas.gui.app
+   ```
+
+Değişiklikler kendiliğinden yansımaz. Her değişiklikten sonra Çıkış'a bas ve komutu yeniden çalıştır. Düğmeler ve
+kaydırıcılar gerçektir: kurulu servise gider ve laptopunun ayarlarını değiştirir.
+
+### 4. Servisteki bir değişikliği dene
+
+Bunu ancak testler geçtikten sonra yap, çünkü servis donanımına yazar.
+
+```bash
+sudo ./install.sh                       # kurulu kopyanın yerine senin klasörünü kurar
+journalctl -u boreasd -b --no-pager | tail -n 100   # servisin yazdığı kayıtlar
+```
+
+Boreas'ı paket olarak kurduysan önce paketi kaldır (Arch ve CachyOS'ta `sudo pacman -R boreas`). Paket dururken
+`install.sh` bir mesaj yazıp durur. Geri dönmek için `sudo ./uninstall.sh` çalıştır ve paketi yeniden kur.
+
+Servis yalnızca standart kütüphaneyi kullanır; lütfen böyle kalsın.
+
+### GPU arka uçları
 
 GPU arka uçları firmware (varsayılan), cardwire ve `dgpu_disable` olmayan dizüstüler için isteğe bağlı PCI arka ucudur. eBPF GPU geçişi, sistem D-Bus'ı üzerinden resmî
 `cardwired` servisini kullanır. cardwire'ı ayrıca kur; kurulum ve donanım testlerinin sınırları için

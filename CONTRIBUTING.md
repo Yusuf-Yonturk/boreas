@@ -29,15 +29,59 @@ If your model is not tested yet, say so in the issue before you change anything 
 
 ## Running from source
 
-```bash
-python3 -m unittest discover -s tests   # fake sysfs tree, no root and no ASUS laptop needed
-QT_QPA_PLATFORM=offscreen python3 -m unittest discover -s tests   # without a display
-sudo ./install.sh                       # install your working copy
-python3 -m boreas.gui.app               # run the UI from the source tree (the service must be running)
-```
+Boreas has two parts. The **window** (`boreas/gui/`) runs as your user. The **service** (`boreas/daemon.py`) runs as root
+and is the only part that writes to the hardware. How you try a change depends on which part you changed.
 
 You need Python 3.11 or newer and PySide6.
-The service (`boreas/daemon.py`) uses only the standard library. Please keep it that way.
+
+### 1. Get the code
+
+```bash
+git clone https://github.com/YOUR-NAME/boreas.git   # your fork
+cd boreas
+```
+
+Run every command below in this folder.
+
+### 2. Run the tests
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+The tests use a folder with fake hardware files, so they never touch your laptop. They need no root and no ASUS laptop.
+Without a display, for example over SSH, put `QT_QPA_PLATFORM=offscreen` in front of the command.
+
+### 3. Try a change in the window
+
+1. Install Boreas and turn it on, if you have not yet. The window needs the running service.
+2. Press **Quit** in the open Boreas window. Closing it with X only hides it to the tray, and a second start would show
+   that old window again.
+3. Start the window from your folder:
+
+   ```bash
+   python3 -m boreas.gui.app
+   ```
+
+There is no live reload. After each change, press Quit and run the command again. The buttons and sliders are real: they
+go to the installed service and change your laptop's settings.
+
+### 4. Try a change in the service
+
+Do this only after the tests pass, because the service writes to your hardware.
+
+```bash
+sudo ./install.sh                       # installs your folder in place of the installed copy
+journalctl -u boreasd -b --no-pager | tail -n 100   # what the service logged
+```
+
+If you installed Boreas as a package, remove the package first (`sudo pacman -R boreas` on Arch and CachyOS).
+`install.sh` stops with a message while the package is there. To go back, run `sudo ./uninstall.sh` and install the
+package again.
+
+The service uses only the standard library. Please keep it that way.
+
+### GPU backends
 
 The GPU backends are firmware, the default, cardwire, and the opt-in PCI backend for laptops without `dgpu_disable`.
 eBPF GPU switching uses the official `cardwired` daemon over system D-Bus. Install cardwire separately.
