@@ -194,6 +194,19 @@ The full steps are in [docs/install.md](docs/install.md#updating).
 Bug reports, translations and pull requests are welcome. Reports from other ASUS laptops help the most.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow, the tests and how to add a language.
 
+### Running from source
+
+You need Python 3.11 or newer and PySide6. To run the window from source, Boreas must already be installed and turned on.
+
+```bash
+git clone https://github.com/Yusuf-Yonturk/boreas.git
+cd boreas
+python3 -m unittest discover -s tests   # the tests use fake hardware files and never touch your laptop
+python3 -m boreas.gui.app               # opens your version of the window; press Quit in the open one first
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md#running-from-source) explains each step, and how to try a change in the service.
+
 ## Acknowledgements
 
 - [cardwire](https://github.com/OpenGamingCollective/cardwire), by luytan and contributors, for the GPU switching daemon. See [third-party notices](THIRD_PARTY_NOTICES.md).

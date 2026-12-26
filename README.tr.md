@@ -194,6 +194,19 @@ Tüm adımlar [docs/install.md](docs/install.md#updating) dosyasında.
 Hata bildirimleri, çeviriler ve pull request'ler memnuniyetle karşılanır. En çok başka ASUS dizüstülerinden gelen raporlar işe yarar.
 Çalışma adımları, testler ve yeni dil ekleme için [CONTRIBUTING.tr.md](CONTRIBUTING.tr.md) dosyasına bakın.
 
+### Kaynaktan çalıştırma
+
+Python 3.11 ya da daha yenisi ve PySide6 gerekir. Pencereyi kaynaktan açmak için Boreas kurulu ve etkin olmalıdır.
+
+```bash
+git clone https://github.com/Yusuf-Yonturk/boreas.git
+cd boreas
+python3 -m unittest discover -s tests   # testler sahte donanım dosyaları kullanır, laptopunuza dokunmaz
+python3 -m boreas.gui.app               # pencerenin sizdeki halini açar; önce açık olanda Çıkış'a basın
+```
+
+Her adımın açıklaması ve servisteki bir değişikliğin nasıl deneneceği [CONTRIBUTING.tr.md](CONTRIBUTING.tr.md#kaynaktan-çalıştırma) dosyasındadır.
+
 ## Teşekkürler
 
 - GPU geçiş servisi için luytan ve katkıda bulunanların geliştirdiği [cardwire](https://github.com/OpenGamingCollective/cardwire) projesine. Bkz. [üçüncü taraf bildirimleri](THIRD_PARTY_NOTICES.md).
