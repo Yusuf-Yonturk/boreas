@@ -113,7 +113,8 @@ def parse(data) -> list[dict]:
             out.append({
                 "group": name,
                 "firmware": name == "Firmware",          # keyboard tools and the like: never compared
-                "windows": "Windows" in name,           # a Windows installer: not for this system
+                # a program for Windows (firmware tools are .exe too): not for this system
+                "windows": "Windows" in name or urllib.parse.urlsplit(url).path.lower().endswith(".exe"),
                 "title": plain(f.get("Title"), 120),
                 "version": version,
                 "build": None if name == "Firmware" else _build(version),

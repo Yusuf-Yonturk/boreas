@@ -9497,6 +9497,8 @@ class TestInfoClient(Base):
             self.assertIn("G713PV, installed build 336", out)
             self.assertIn("336", out)
             self.assertNotIn("BIOS_Update.exe", out)   # the Windows installer is not offered here
+            self.assertNotIn(".exe", out)              # nor are firmware tools that run on Windows only
+            self.assertNotIn("Keyboard Firmware", out)
             self.assertIn("*      336", out)                # the newest of the group is marked
             self.assertIn("       334", out)
             self.assertIn("* newest of its group", out)
@@ -9548,6 +9550,14 @@ class TestFirmware(Base):
         for bad in ("G713 PV", "../x", "a/b", "", "x" * 20):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.fw.bios_url(bad, True)
+
+    def test_windows_programs_are_marked_in_every_group(self):
+        base = "https://dlcdnets.asus.com/pub/ASUS/x/"
+        entries = self.fw.parse({"Result": {"Obj": [{"Name": "Firmware", "Files": [
+            _bios_file("1", "2024/01/03", base + "Touchpad.exe?model=FA617NS"),
+            _bios_file("2", "2024/01/02", base + "PD_FW_Update.EXE"),
+            _bios_file("3", "2024/01/01", base + "dock.zip?model=FA617NS")]}]}})
+        self.assertEqual({e["version"]: e["windows"] for e in entries}, {"1": True, "2": True, "3": False})
 
     def test_parse_sort_and_safety(self):
         entries = self.fw.parse(BIOS_ANSWER)
