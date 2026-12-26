@@ -835,7 +835,7 @@ _T = {
     "dGPU off, longest battery life": (
         "dGPU kapalı, en uzun pil ömrü", "独显关闭，续航最长", "dGPU बंद, सबसे लंबी बैटरी लाइफ़",
         "dGPU apagada, máxima autonomía", "بطاقة dGPU مطفأة، أطول عمر للبطارية", "dGPU éteint, autonomie maximale",
-        "dGPU desligada, maior autonomia", "dGPU выключен, максимальное время работы", "dGPU aus, längste Akkulaufzeit",
+        "dGPU desligada, maior autonomia", "dGPU выключена, максимальное время работы", "dGPU aus, längste Akkulaufzeit",
         "dGPU オフ、バッテリー持続時間が最長"),
     "only system services hold the dGPU": (
         "dGPU'yu yalnızca sistem servisleri tutuyor", "仅系统服务占用独显", "dGPU केवल सिस्टम सेवाओं के पास है",
@@ -867,7 +867,7 @@ _T = {
         "dGPU kullanımda, sonraki açılışta uygulanacak", "独显正在使用，将在下次启动时应用",
         "dGPU उपयोग में है, अगली बार बूट पर लागू होगा", "dGPU en uso, se aplicará en el próximo arranque",
         "dGPU قيد الاستخدام، سيُطبَّق عند الإقلاع التالي", "dGPU utilisé, sera appliqué au prochain démarrage",
-        "dGPU em uso, será aplicado na próxima inicialização", "dGPU занят, применится при следующей загрузке",
+        "dGPU em uso, será aplicado na próxima inicialização", "dGPU занята, применится при следующей загрузке",
         "dGPU in Benutzung, wird beim nächsten Start angewendet", "dGPU 使用中、次回起動時に適用されます"),
     "GPU engine": ("GPU motoru", "GPU 引擎", "GPU इंजन", "Motor GPU", "محرك GPU",
                    "Moteur GPU", "Motor GPU", "Движок GPU", "GPU-Engine", "GPU エンジン"),
@@ -1693,7 +1693,7 @@ _T = {
         "Eco स्थगित, dGPU उपयोग में: {users}। रीस्टार्ट के बाद लागू होगा।",
         "Eco aplazado, dGPU en uso: {users}. Se aplicará tras reiniciar.", "تم تأجيل Eco، dGPU قيد الاستخدام: {users}. سيُطبَّق بعد إعادة التشغيل.",
         "Éco reporté, dGPU utilisé : {users}. Il sera appliqué après un redémarrage.",
-        "Eco adiado, dGPU em uso: {users}. Será aplicado após reiniciar.", "Эко отложен, dGPU занят: {users}. Применится после перезагрузки.",
+        "Eco adiado, dGPU em uso: {users}. Será aplicado após reiniciar.", "Эко отложен, dGPU занята: {users}. Применится после перезагрузки.",
         "Eco verschoben, dGPU in Benutzung: {users}. Wird nach einem Neustart angewendet.",
         "Eco を延期しました。dGPU 使用中: {users}。再起動後に適用されます。"),
     "Eco postponed, dGPU in use: {users}. It will be applied automatically when the dGPU is free (usually after a reboot).": (
@@ -1704,7 +1704,7 @@ _T = {
         "تم تأجيل Eco، dGPU قيد الاستخدام: {users}. سيُطبَّق تلقائيًا عندما تتحرر dGPU (غالبًا بعد إعادة التشغيل).",
         "Éco reporté, dGPU utilisé : {users}. Il sera appliqué automatiquement quand le dGPU sera libre (généralement après un redémarrage).",
         "Eco adiado, dGPU em uso: {users}. Será aplicado automaticamente quando a dGPU ficar livre (geralmente após reiniciar).",
-        "Эко отложен, dGPU занят: {users}. Применится автоматически, когда dGPU освободится (обычно после перезагрузки).",
+        "Эко отложен, dGPU занята: {users}. Применится автоматически, когда dGPU освободится (обычно после перезагрузки).",
         "Eco verschoben, dGPU in Benutzung: {users}. Wird automatisch angewendet, sobald die dGPU frei ist (meist nach einem Neustart).",
         "Eco を延期しました。dGPU 使用中: {users}。dGPU が解放されると自動で適用されます（通常は再起動後）。"),
     "The postponed Eco mode has been applied.": (
@@ -1976,7 +1976,7 @@ _T = {
         "Kein Zugriff auf die SMU ({error}); möglicherweise ist Kernel-Lockdown aktiv",
         "SMU にアクセスできませんでした ({error})。カーネルロックダウンが有効かもしれません"),
     "dGPU in use: {users}": ("dGPU kullanımda: {users}", "独显正在使用：{users}", "dGPU उपयोग में: {users}", "dGPU en uso: {users}",
-                             "dGPU قيد الاستخدام: {users}", "dGPU utilisé : {users}", "dGPU em uso: {users}", "dGPU занят: {users}",
+                             "dGPU قيد الاستخدام: {users}", "dGPU utilisé : {users}", "dGPU em uso: {users}", "dGPU занята: {users}",
                              "dGPU in Benutzung: {users}", "dGPU 使用中: {users}"),
     # Settings window
     "Settings": (
@@ -2261,7 +2261,7 @@ _T = {
         "لا تزال dGPU مستخدمة من {users}؛ أغلقها أو أعد التشغيل",
         "Le dGPU est encore utilisé par {users} ; fermez-les ou redémarrez",
         "A dGPU ainda está em uso por {users}; feche-os ou reinicie",
-        "dGPU всё ещё занят: {users}; закройте их или перезагрузитесь",
+        "dGPU всё ещё занята: {users}; закройте их или перезагрузитесь",
         "Die dGPU wird noch von {users} belegt; beenden Sie sie oder starten Sie neu",
         "dGPU はまだ {users} が使用中です。終了するか再起動してください"),
     "Switch now is only for the firmware backend": (
@@ -2827,7 +2827,7 @@ _T = {
         "ज़ोन जाँचने के लिए बाएँ से दाएँ आठ रंग दिखाता है", "Pinta ocho colores de izquierda a derecha para comprobar las zonas",
         "يلوّن ثمانية ألوان من اليسار إلى اليمين لفحص المناطق", "Affiche huit couleurs de gauche à droite pour vérifier les zones",
         "Pinta oito cores da esquerda para a direita para verificar as zonas",
-        "Окрашивает восемь цветов слева направо для проверки зон",
+        "Закрашивает восемью цветами слева направо для проверки зон",
         "Zeigt acht Farben von links nach rechts, um die Zonen zu prüfen", "ゾーンを確認するため左から右へ8色を表示します"),
     "gradient needs two colors": (
         "renk geçişi için iki renk gerekir", "渐变需要两种颜色", "ग्रेडिएंट के लिए दो रंग चाहिए",
