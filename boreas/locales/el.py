@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'Αυτόματα ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Από ποια προρύθμιση της ASUS (Αθόρυβη, Ισορροπημένη, Επιδόσεις) ξεκινά αυτή η λειτουργία. Οι αρχικές ρυθμίσεις ανεμιστήρων και ισχύος προέρχονται από αυτή και οι δικές σας γράφονται από πάνω. Συνήθως αφήστε το Αυτόματα.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Πόσο γρήγορα επιταχύνει ο επεξεργαστής υπό φορτίο. Οι επιλογές ταχύτητας είναι πιο άμεσες αλλά ζεσταίνουν περισσότερο· οι επιλογές μπαταρίας μένουν πιο δροσερές και διαρκούν περισσότερο. Σύμφωνα με το CPU Boost: ακολουθεί την επιλογή του CPU Boost· το Μέγιστο είναι το ταχύτερο, τα Αποδοτικό και Απενεργοποιημένο καταναλώνουν τη λιγότερη μπαταρία.',
+    'CPU core clocks': 'Συχνότητες πυρήνων CPU',
+    'Highest {top} MHz, average {avg} MHz': 'Μέγιστη {top} MHz, μέση {avg} MHz',
 }

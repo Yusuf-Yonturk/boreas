@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'স্বয়ংক্রিয় ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'এই মোড ASUS-এর কোন প্রিসেট (নীরব, ভারসাম্যপূর্ণ, পারফরম্যান্স) থেকে শুরু হবে। ফ্যান ও পাওয়ারের শুরুর সেটিং সেখান থেকে আসে, আপনার সেটিং তার উপরে লেখা হয়। সাধারণত স্বয়ংক্রিয় রাখুন।',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'লোড এলে প্রসেসর কত দ্রুত গতি বাড়াবে। গতির দিকের বিকল্পগুলো বেশি মসৃণ কিন্তু বেশি গরম; ব্যাটারির দিকেরগুলো ঠান্ডা থাকে ও ব্যাটারি বেশিক্ষণ চলে। CPU Boost অনুযায়ী: CPU Boost-এর পছন্দ মেনে চলে; সর্বোচ্চ সবচেয়ে দ্রুত, সাশ্রয়ী ও নিষ্ক্রিয় সবচেয়ে কম ব্যাটারি খরচ করে।',
+    'CPU core clocks': 'CPU কোরের ক্লক',
+    'Highest {top} MHz, average {avg} MHz': 'সর্বোচ্চ {top} MHz, গড় {avg} MHz',
 }

@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Vilken ASUS-förinställning (Tyst, Balanserad, Prestanda) läget utgår från. Startinställningarna för fläktar och effekt kommer därifrån, och dina inställningar skrivs ovanpå. Låt den oftast stå på Auto.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Hur snabbt processorn ökar farten under last. Hastighetsvalen känns snabbare men blir varmare; batterivalen är svalare och räcker längre. Följ CPU Boost: följer valet under CPU Boost; Max är snabbast, Effektiv och Inaktiverad drar minst batteri.',
+    'CPU core clocks': 'Klockfrekvenser för CPU-kärnor',
+    'Highest {top} MHz, average {avg} MHz': 'Högsta {top} MHz, medel {avg} MHz',
 }

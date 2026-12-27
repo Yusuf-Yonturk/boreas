@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Praset ASUS mana (Senyap, Seimbang, Prestasi) yang menjadi permulaan mod ini. Tetapan awal kipas dan kuasa datang daripadanya, dan tetapan anda ditulis di atasnya. Biasanya biarkan pada Auto.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Seberapa cepat pemproses mempercepat apabila ada beban. Pilihan kelajuan lebih lancar tetapi lebih panas; pilihan bateri lebih sejuk dan tahan lebih lama. Ikut CPU Boost: mengikut pilihan CPU Boost; Maks paling pantas, Cekap dan Dinyahdayakan paling jimat bateri.',
+    'CPU core clocks': 'Kelajuan jam teras CPU',
+    'Highest {top} MHz, average {avg} MHz': 'Tertinggi {top} MHz, purata {avg} MHz',
 }

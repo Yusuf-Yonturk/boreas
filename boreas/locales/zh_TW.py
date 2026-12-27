@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': '自動 ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': '此模式從哪個 ASUS 預設（靜音、平衡、效能）開始。風扇與功率的初始設定來自該預設，你的設定會寫在其上。通常保持「自動」。',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': '負載來時處理器加速的快慢。偏向速度的選項更流暢但更熱；偏向續航的選項更涼、續航更久。依 CPU Boost：依 CPU Boost 的選擇；最大最快，高效率和停用最省電。',
+    'CPU core clocks': 'CPU 核心時脈',
+    'Highest {top} MHz, average {avg} MHz': '最高 {top} MHz，平均 {avg} MHz',
 }

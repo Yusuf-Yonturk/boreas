@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'Аутоматски ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Од ког ASUS подешавања (Тихо, Уравнотежено, Перформансе) почиње овај режим. Почетна подешавања вентилатора и снаге долазе одатле, а ваша се уписују преко њих. Обично оставите Аутоматски.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Колико брзо процесор убрзава под оптерећењем. Опције ка брзини реагују глатко, али се више греју; опције ка батерији су хладније и трају дуже. Према CPU Boost: прати избор у CPU Boost; Максимално је најбрже, Ефикасно и Онемогућено троше најмање батерије.',
+    'CPU core clocks': 'Тактови језгара CPU-а',
+    'Highest {top} MHz, average {avg} MHz': 'Највиши {top} MHz, просек {avg} MHz',
 }

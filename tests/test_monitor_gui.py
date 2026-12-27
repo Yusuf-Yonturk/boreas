@@ -146,6 +146,37 @@ class TestMonitorWindow(CardwireIsolation):
         self.assertFalse(mw.legend["fan_cpu"].isHidden())
         self.assertEqual(len(mw.history["cpu_temp"]), 1)
 
+    def test_core_clocks_get_one_line_per_core(self):
+        mw = self.open()
+        self.answer()  # a service from before core_mhz
+        self.assertTrue(mw.core_card.isHidden())
+        mw.add_sample(sample(core_mhz=[[0, 5120], [1, 1400], [10, 1480]]), mw.last_t + 1)
+        self.assertFalse(mw.core_card.isHidden())
+        self.assertEqual([k for k, _c in mw.core_graph.shown()], ["core_0", "core_1", "core_10"])
+        self.assertIn("CPU0", mw.legend["core_0"].text())
+        self.assertIn("5120", mw.legend["core_0"].text())
+        self.assertEqual(mw.core_info.text(), "En yüksek 5120 MHz, ortalama 2590 MHz")
+        self.assertEqual(mw.core_graph.top(), 6000)
+        mw.grab()
+        # a click hides one core, and a new window remembers it
+        mw.toggle("core_1")
+        self.assertEqual([k for k, _c in mw.core_graph.shown()], ["core_0", "core_10"])
+        self.assertEqual(M.MonitorWindow(self.w).hidden, {"core_1"})
+
+    def test_a_core_switched_off_and_a_core_switched_on(self):
+        mw = self.open()
+        mw.add_sample(sample(core_mhz=[[0, 3000], [4, 3000]]), 1.0)
+        mw.add_sample(sample(core_mhz=[[0, 3000], [2, 2000]]), 2.0)
+        self.assertEqual([k for k, _c in mw.core_graph.series], ["core_0", "core_2", "core_4"])
+        self.assertEqual(list(mw.history["core_4"]), [(1.0, 3000), (2.0, None)])
+        self.assertIn(">-<", mw.legend["core_4"].text())
+        self.assertEqual(list(mw.history["core_2"]), [(2.0, 2000)])
+
+    def test_core_clocks_survive_junk(self):
+        self.assertEqual(M.extract_cores({"core_mhz": "x"}), {})
+        self.assertEqual(M.extract_cores({"core_mhz": [1, [1], ["a", 2], [-1, 5], [2, None], [3, 900]]}),
+                         {"core_3": 900})
+
     def test_history_keeps_five_minutes(self):
         mw = self.open()
         for i in range(M.HISTORY + 50):
@@ -263,6 +294,7 @@ class TestMonitorWindow(CardwireIsolation):
         self.assertEqual(M.scale_top("watts", 12), 30)
         self.assertEqual(M.scale_top("watts", 81), 90)
         self.assertEqual(M.scale_top("percent", 3), 100)
+        self.assertEqual((M.scale_top("mhz", 1400), M.scale_top("mhz", 5120)), (4000, 6000))
         self.assertEqual((M.scale_bottom("temp"), M.scale_top("temp", 50)), (20, 100))
         self.assertEqual(M.scale_top("temp", 103), 120)
 

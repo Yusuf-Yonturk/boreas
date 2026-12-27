@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': '자동 ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': '이 모드가 시작하는 ASUS 기본 설정(저소음, 균형, 성능)입니다. 팬과 전력의 시작 설정이 여기서 오고, 내 설정이 그 위에 기록됩니다. 보통 자동(으)로 두세요.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': '부하가 걸릴 때 프로세서가 얼마나 빨리 속도를 올리는지입니다. 속도 쪽 옵션은 더 부드럽지만 더 뜨겁고, 배터리 쪽 옵션은 더 시원하고 오래갑니다. CPU Boost 따름: CPU Boost 선택을 따릅니다. 최대이 가장 빠르고, 효율적과 사용 안 함이 배터리를 가장 적게 씁니다.',
+    'CPU core clocks': 'CPU 코어 클럭',
+    'Highest {top} MHz, average {avg} MHz': '최고 {top} MHz, 평균 {avg} MHz',
 }

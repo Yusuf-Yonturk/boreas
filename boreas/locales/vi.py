@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'Tự động ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Chế độ này bắt đầu từ thiết lập sẵn nào của ASUS (Yên lặng, Cân bằng, Hiệu năng). Thiết lập quạt và công suất ban đầu lấy từ đó, và thiết lập của bạn được ghi đè lên trên. Thường để Tự động.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Bộ xử lý tăng tốc nhanh đến đâu khi có tải. Các tùy chọn nghiêng về tốc độ mượt hơn nhưng nóng hơn; các tùy chọn nghiêng về pin mát hơn và dùng lâu hơn. Theo CPU Boost: theo lựa chọn CPU Boost; Tối đa nhanh nhất, Tiết kiệm và Tắt tốn ít pin nhất.',
+    'CPU core clocks': 'Xung nhịp các nhân CPU',
+    'Highest {top} MHz, average {avg} MHz': 'Cao nhất {top} MHz, trung bình {avg} MHz',
 }

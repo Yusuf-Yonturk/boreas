@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Ze které předvolby ASUS (Tichý, Vyvážený, Výkon) tento režim vychází. Výchozí nastavení ventilátorů a výkonu pochází z ní a vaše nastavení se zapíše navrch. Obvykle nechte Auto.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Jak rychle procesor zrychlí při zátěži. Volby směrem k rychlosti reagují plynuleji, ale víc hřejí; volby směrem k baterii jsou chladnější a vydrží déle. Podle CPU Boost: řídí se volbou CPU Boost; Max je nejrychlejší, Úsporný a Zakázáno spotřebují nejméně baterie.',
+    'CPU core clocks': 'Takty jader CPU',
+    'Highest {top} MHz, average {avg} MHz': 'Nejvyšší {top} MHz, průměr {avg} MHz',
 }

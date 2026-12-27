@@ -2330,6 +2330,10 @@ _T = {
         "Pilden çekilen güç", "电池放电功率", "बैटरी से खपत", "Consumo de batería", "السحب من البطارية", "Décharge de la batterie", "Consumo da bateria", "Расход батареи", "Akkuentladung", "バッテリー消費電力"),
     "CPU load": (
         "İşlemci yükü", "CPU 负载", "CPU लोड", "Carga de CPU", "حمل المعالج", "Charge CPU", "Carga da CPU", "Загрузка ЦП", "CPU-Last", "CPU 負荷"),
+    "CPU core clocks": (
+        "İşlemci çekirdek frekansları", "CPU 核心频率", "CPU कोर क्लॉक", "Frecuencia de los núcleos de la CPU", "ترددات أنوية المعالج", "Fréquences des cœurs du CPU", "Frequência dos núcleos da CPU", "Частоты ядер ЦП", "CPU-Kerntakte", "CPU コアクロック"),
+    "Highest {top} MHz, average {avg} MHz": (
+        "En yüksek {top} MHz, ortalama {avg} MHz", "最高 {top} MHz，平均 {avg} MHz", "सबसे अधिक {top} MHz, औसत {avg} MHz", "Máxima {top} MHz, media {avg} MHz", "الأعلى {top} MHz، المتوسط {avg} MHz", "Maximum {top} MHz, moyenne {avg} MHz", "Máxima {top} MHz, média {avg} MHz", "Максимум {top} МГц, среднее {avg} МГц", "Höchster {top} MHz, Durchschnitt {avg} MHz", "最高 {top} MHz、平均 {avg} MHz"),
     "GPU load": (
         "Ekran kartı yükü", "GPU 负载", "GPU लोड", "Carga de GPU", "حمل بطاقة الرسومات", "Charge GPU", "Carga da GPU", "Загрузка ГП", "GPU-Last", "GPU 負荷"),
     "RAM": (

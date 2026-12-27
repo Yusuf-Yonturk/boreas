@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'Automātiski ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'No kura ASUS iepriekšiestatījuma (Kluss, Līdzsvarots, Veiktspēja) sākas šis režīms. Ventilatoru un jaudas sākuma iestatījumi nāk no tā, un jūsu iestatījumi tiek ierakstīti virsū. Parasti atstājiet Automātiski.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Cik ātri procesors paātrinās slodzes laikā. Ātruma puses iespējas ir atsaucīgākas, bet karstākas; akumulatora puses iespējas ir vēsākas un kalpo ilgāk. Pēc CPU Boost: seko CPU Boost izvēlei; Maks. ir ātrākais, Taupīgs un Atspējots patērē vismazāk akumulatora.',
+    'CPU core clocks': 'CPU kodolu frekvences',
+    'Highest {top} MHz, average {avg} MHz': 'Augstākā {top} MHz, vidējā {avg} MHz',
 }

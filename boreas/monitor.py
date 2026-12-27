@@ -102,16 +102,35 @@ def meminfo() -> tuple[int | None, int | None]:
     return found.get("MemTotal"), found.get("MemAvailable")
 
 
-def cpu_mhz() -> int | None:
-    """Mean of scaling_cur_freq over the cpuN directories (cpufreq and cpuidle are not CPUs)."""
-    vals = []
+def cpu_clocks() -> dict[int, int]:
+    """scaling_cur_freq in kHz by CPU number, over the cpuN directories (cpufreq and cpuidle are not CPUs)."""
+    clocks = {}
     for d in glob.glob(hw.p(CPU_DIR + "/cpu[0-9]*")):
-        if not os.path.basename(d)[3:].isdigit():
+        number = os.path.basename(d)[3:]
+        if not number.isdigit():
             continue
         v = hw.read_int(d[len(hw.ROOT):] + "/cpufreq/scaling_cur_freq")
         if v is not None and v > 0:
-            vals.append(v)
-    return round(sum(vals) / len(vals) / 1000) if vals else None
+            clocks[int(number)] = v
+    return clocks
+
+
+def cpu_mhz(clocks: dict[int, int]) -> int | None:
+    """The mean over every CPU."""
+    return round(sum(clocks.values()) / len(clocks) / 1000) if clocks else None
+
+
+def core_mhz(clocks: dict[int, int]) -> list[list[int]]:
+    """[CPU number, MHz] of every physical core. The threads of one core share its clock, so a core is
+    one entry: its lowest CPU number and its fastest thread (an idle thread can report a lower value)."""
+    cores: dict = {}
+    for cpu, khz in sorted(clocks.items()):
+        topology = f"{CPU_DIR}/cpu{cpu}/topology/"
+        core = hw.read_int(topology + "core_id")
+        key = (hw.read_int(topology + "physical_package_id"), core) if core is not None else ("cpu", cpu)
+        first, top = cores.get(key, (cpu, 0))
+        cores[key] = (first, max(top, khz))
+    return [[cpu, round(khz / 1000)] for cpu, khz in sorted(cores.values())]
 
 
 def amdgpu_hwmon() -> str | None:
@@ -258,6 +277,7 @@ class Sampler:
                     cpu_w, src = round(ppt / 1e6, 1), "amdgpu"
             sclk = hw.read_int(amd + "/freq1_input") if amd else None
             total_kb, avail_kb = meminfo()
+            clocks = cpu_clocks()
             igpu_t = hw.read_int(amd + "/temp1_input") if amd else None
             sample = {
                 "t": self.wall(),
@@ -271,7 +291,8 @@ class Sampler:
                 "ram_used_kb": total_kb - avail_kb if total_kb is not None and avail_kb is not None else None,
                 "ram_total_kb": total_kb,
                 "cpu_load": cpu_load,
-                "cpu_mhz": cpu_mhz(),
+                "cpu_mhz": cpu_mhz(clocks),
+                "core_mhz": core_mhz(clocks),
                 "igpu_mhz": round(sclk / 1e6) if sclk else None,
             }
             self._host, self._host_ts = sample, now

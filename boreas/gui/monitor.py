@@ -1,4 +1,4 @@
-"""The Live monitor window: temperatures, fans, power, load and memory over the last 5 minutes.
+"""The Live monitor window: temperatures, fans, power, load, memory and core clocks over the last 5 minutes.
 
 The window asks the service for one sample a second while it is shown (the service reads the sensors: CPU
 package power needs root) and stops asking when it is hidden. The history lives as long as the window object.
@@ -7,6 +7,7 @@ package power needs root) and stops asking when it is hidden. The history lives 
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections import deque
 
@@ -51,6 +52,8 @@ CARDS = {
     "memory": [("percent", [("ram", "cpu"), ("vram", "gpu")])],
 }
 SERIES = [key for graphs in CARDS.values() for _scale, series in graphs for key, _c in series]
+CORE_KEY = re.compile(r"core_\d+")  # one series per physical core, named after its lowest CPU number
+CORE_COLUMNS = 6  # more would make the window wider
 
 _MONITOR_SVG = (
     "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' "
@@ -96,6 +99,22 @@ def extract(sample: dict) -> dict:
     }
 
 
+def extract_cores(sample: dict) -> dict:
+    """{series key: MHz} of every physical core; empty with a service older than the window."""
+    cores = {}
+    for entry in sample.get("core_mhz") if isinstance(sample.get("core_mhz"), list) else []:
+        if isinstance(entry, (list, tuple)) and len(entry) == 2:
+            cpu, mhz = _num(entry[0]), _num(entry[1])
+            if cpu is not None and cpu >= 0 and mhz is not None:
+                cores[f"core_{cpu:.0f}"] = mhz
+    return cores
+
+
+def core_color(i: int, count: int) -> str:
+    """Evenly spread hues, so neighbouring cores can be told apart."""
+    return QColor.fromHsvF(i / max(count, 1), 0.65, 0.92).name()
+
+
 def scale_top(scale: str, peak: float | None) -> float:
     peak = peak or 0
     if scale == "temp":
@@ -104,6 +123,8 @@ def scale_top(scale: str, peak: float | None) -> float:
         return 100
     if scale == "rpm":
         return math.ceil(max(peak, 6000) / 1000) * 1000
+    if scale == "mhz":
+        return math.ceil(max(peak, 4000) / 1000) * 1000
     return max(30, math.ceil(peak / 10) * 10)  # watts
 
 
@@ -113,7 +134,7 @@ def scale_bottom(scale: str) -> float:
 
 def axis_label(scale: str, v: float) -> str:
     """One grid line's label. The temperature scale stays in Celsius; only its label follows the unit."""
-    if scale == "rpm":
+    if scale in ("rpm", "mhz"):
         return f"{v / 1000:g}k" if v else "0"
     if scale == "temp" and prefs.TEMP_UNIT == "f":
         return f"{prefs.temp_number(v)}°"
@@ -142,11 +163,12 @@ def line_runs(points, now: float) -> list:
 class LineGraph(QWidget):
     """Lines over the last 5 minutes, drawn against the time each point arrived."""
 
-    def __init__(self, window, scale: str, series: list, parent=None):
+    def __init__(self, window, scale: str, series: list, parent=None, width: float = 2):
         super().__init__(parent)
         self.window_ = window
         self.scale = scale
         self.series = series
+        self.line_width = width
         self.setMinimumHeight(uv(120))
         bus.changed.connect(self.update)
 
@@ -197,7 +219,7 @@ class LineGraph(QWidget):
                         path.moveTo(x, y)
                     else:
                         path.lineTo(x, y)
-            pen = QPen(QColor(COLORS[color]), 2)
+            pen = QPen(QColor(COLORS.get(color, color)), self.line_width)
             pen.setJoinStyle(Qt.RoundJoin)
             pen.setCapStyle(Qt.RoundCap)
             qp.setPen(pen)
@@ -219,7 +241,7 @@ class LegendItem(QLabel):
             self.window_.toggle(self.key)
 
     def render(self, name: str, value: str, hidden: bool):
-        dot = COLORS[self.color] if not hidden else T["dim"]
+        dot = COLORS.get(self.color, self.color) if not hidden else T["dim"]
         mark = "○" if hidden else "●"
         style = f"color:{T['dim']};" if hidden else ""
         self.setText(f'<span style="color:{dot};">{mark}</span> <span style="{style}">{name}</span> '
@@ -248,7 +270,7 @@ class MonitorWindow(SceneDialog):
         hidden = self.settings.value("monitor_hidden", [])
         if isinstance(hidden, str):
             hidden = [hidden]
-        self.hidden = {k for k in (hidden or []) if k in SERIES}
+        self.hidden = {k for k in (hidden or []) if k in SERIES or CORE_KEY.fullmatch(str(k))}
 
         root = QVBoxLayout(self)
         root.setContentsMargins(u(20), uv(18), u(20), uv(20))
@@ -296,6 +318,17 @@ class MonitorWindow(SceneDialog):
                 lay.addWidget(graph, 1)
             self.cards[name] = frame
             grid.addWidget(frame, i // 2, i % 2)
+        self.core_card, lay, self.core_info = card(_("CPU core clocks"))
+        lay.addSpacing(uv(8))
+        self.core_legend = QGridLayout()
+        self.core_legend.setHorizontalSpacing(u(14))
+        self.core_legend.setVerticalSpacing(uv(2))
+        lay.addLayout(self.core_legend)
+        self.core_graph = LineGraph(self, "mhz", [], width=1.4)
+        self.graphs.append(self.core_graph)
+        lay.addWidget(self.core_graph, 1)
+        self.core_card.hide()  # until the service sends core clocks
+        grid.addWidget(self.core_card, 2, 0, 1, 2)
         for r in range(2):
             grid.setRowStretch(r, 1)
         root.addLayout(grid, 1)
@@ -344,9 +377,26 @@ class MonitorWindow(SceneDialog):
     def add_sample(self, sample: dict, now: float):
         for key, value in extract(sample).items():
             self.history[key].append((now, value))
+        cores = extract_cores(sample)
+        if cores.keys() - self.history.keys():
+            self._add_cores(cores)
+        for key, _color in self.core_graph.series:
+            self.history[key].append((now, cores.get(key)))  # None: the core is switched off
         self.sample = sample
         self.last_t = now
         self.render()
+
+    def _add_cores(self, cores: dict):
+        """Entries for the cores in the first sample, and for a core that was switched on later."""
+        known = {k for k, _c in self.core_graph.series} | set(cores)
+        keys = sorted(known, key=lambda k: int(k.split("_")[1]))
+        while self.core_legend.count():
+            self.core_legend.takeAt(0).widget().deleteLater()
+        self.core_graph.series = [(k, core_color(i, len(keys))) for i, k in enumerate(keys)]
+        for i, (key, color) in enumerate(self.core_graph.series):
+            self.history.setdefault(key, deque(maxlen=HISTORY))
+            item = self.legend[key] = LegendItem(self, key, color)
+            self.core_legend.addWidget(item, i // CORE_COLUMNS, i % CORE_COLUMNS)
 
     def toggle_pause(self):
         self.paused = not self.paused
@@ -374,11 +424,16 @@ class MonitorWindow(SceneDialog):
     def name(self, key: str) -> str:
         if key == "cpu_w" and self.sample.get("cpu_w_src") == "amdgpu":
             return PLAIN["cpu_w_ppt"]
+        if CORE_KEY.fullmatch(key):
+            return "CPU" + key.split("_")[1]
         return _(LABELS[key]) if key in LABELS else PLAIN[key]
 
     def value_text(self, key: str) -> str:
         if key in GPU_SERIES and self.gpu_state() not in (None, "ok"):
             return "-"
+        if CORE_KEY.fullmatch(key):
+            mhz = extract_cores(self.sample).get(key)
+            return "-" if mhz is None else f"{mhz:.0f}"
         v = extract(self.sample).get(key) if self.sample else None
         if v is None:
             return "-"
@@ -415,6 +470,11 @@ class MonitorWindow(SceneDialog):
         for name, frame in self.cards.items():
             keys = [k for _s, series in CARDS[name] for k, _c in series]
             frame.setVisible(self.last_t is None or any(not self.legend[k].isHidden() for k in keys))
+        cores = extract_cores(self.sample)
+        mean = _num(self.sample.get("cpu_mhz"))  # the same mean as next to the CPU load
+        self.core_card.setVisible(bool(self.core_graph.series))
+        self.core_info.setText(_("Highest {top} MHz, average {avg} MHz").format(
+            top=f"{max(cores.values()):.0f}", avg=f"{mean:.0f}") if cores and mean else "")
         for graph in self.graphs:
             graph.update()
 

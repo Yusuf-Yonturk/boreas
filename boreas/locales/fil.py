@@ -792,4 +792,6 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Kung saang ASUS preset (Tahimik, Balanse, Pagganap) nagsisimula ang mode na ito. Dito galing ang panimulang setting ng fan at power, at isinusulat sa ibabaw ang iyong mga setting. Karaniwang iwan sa Auto.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Gaano kabilis bumibilis ang processor kapag may load. Mas maayos ang mga opsyon sa bilis pero mas mainit; mas malamig at mas matagal ang baterya sa mga opsyon sa baterya. Ayon sa CPU Boost: sinusunod ang pinili sa CPU Boost; Max ang pinakamabilis, Matipid at Naka-disable ang pinakatipid sa baterya.',
+    'CPU core clocks': 'Mga clock ng CPU core',
+    'Highest {top} MHz, average {avg} MHz': 'Pinakamataas {top} MHz, karaniwan {avg} MHz',
 }
