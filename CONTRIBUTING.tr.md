@@ -24,7 +24,7 @@ donanıma yazar. Modelin henüz denenmediyse riskli bir şeyi değiştirmeden ö
 2. `main`'den bir branch aç: `feature/kisa-ad`, `fix/kisa-ad` ya da `i18n/dil-kodu`.
 3. Değişikliğini yap ve testleri çalıştır (aşağıda).
 4. `main`'e bir pull request aç. Tek bir konuya odaklı olsun ve nasıl denediğini yaz (hangi laptop,
-   hangi dağıtım).
+   hangi dağıtım). Her adım [Pull request açmak](#pull-request-açmak) bölümünde.
 
 `main` korumalıdır: değişiklikler testler geçtikten sonra pull request ile birleştirilir.
 
@@ -86,6 +86,42 @@ Servis yalnızca standart kütüphaneyi kullanır; lütfen böyle kalsın.
 GPU arka uçları firmware (varsayılan), cardwire ve `dgpu_disable` olmayan dizüstüler için isteğe bağlı PCI arka ucudur. eBPF GPU geçişi, sistem D-Bus'ı üzerinden resmî
 `cardwired` servisini kullanır. cardwire'ı ayrıca kur; kurulum ve donanım testlerinin sınırları için
 [GPU arka uçlarına](docs/gpu-engine.md) bak.
+
+## Pull request açmak
+
+Bir pull request tek bir konu içindir. İki fikrin varsa iki branch ve iki pull request aç.
+
+Fork'unun eski halinden değil, güncel `main`'den başla. Fork'unu silmene gerek yok:
+
+```bash
+git remote add upstream https://github.com/Yusuf-Yonturk/boreas.git   # yalnızca bir kez
+git fetch upstream
+git switch -c feature/kisa-ad --no-track upstream/main
+```
+
+Değişikliğini yap, commit'le ve ne göndereceğine bak:
+
+```bash
+git diff --stat upstream/main...HEAD
+```
+
+Listede yalnızca değişikliğine ait dosyalar olmalı. Editör ve araç klasörlerini, README'deki fork notlarını ve yalnızca
+kendi kurulumun için yaptığın değişiklikleri dışarıda bırak. Sonra branch'i gönder:
+
+```bash
+git push -u origin feature/kisa-ad
+```
+
+GitHub artık pull request açmayı önerir ve metin kutusunda kısa bir şablon hazır gelir. Şöyle doldur:
+
+- **Başlık:** değiştirdiğin parça, sonra ne yaptığı. Örnek: `camera: add a test button next to the camera switch`
+- **What does this change?** Kullanıcının artık ne gördüğü ve bunun pencerede nerede olduğu. Görünen bir şeyse ekran
+  görüntüsü ekle.
+- **How was it tested?** Test komutu, laptop modelin, dağıtımın, çekirdek sürümün (`uname -r`) ve elle neyi denediğin.
+  Deneyemediğin bir şey varsa onu da yaz.
+
+Başlık İngilizce olsun, açıklamayı Türkçe de yazabilirsin. Kusursuz olması gerekmez: sen aç, kalanını incelemede
+birlikte düzeltiriz.
 
 ## Kod kuralları
 

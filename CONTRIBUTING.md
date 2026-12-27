@@ -24,6 +24,7 @@ If your model is not tested yet, say so in the issue before you change anything 
 3. Make your change and run the tests (below).
 4. Open a pull request against `main`. Keep it to one topic.
    Say how you tested it: which laptop and which distribution.
+   [Opening a pull request](#opening-a-pull-request) shows each step.
 
 `main` is protected. Changes land through pull requests after the tests pass.
 
@@ -86,6 +87,40 @@ The service uses only the standard library. Please keep it that way.
 The GPU backends are firmware, the default, cardwire, and the opt-in PCI backend for laptops without `dgpu_disable`.
 eBPF GPU switching uses the official `cardwired` daemon over system D-Bus. Install cardwire separately.
 Setup and hardware test limits are in [GPU backends](docs/gpu-engine.md).
+
+## Opening a pull request
+
+One pull request is one topic. If you have two ideas, open two branches and two pull requests.
+
+Start from the current `main`, not from an old copy of your fork. You do not need to delete your fork:
+
+```bash
+git remote add upstream https://github.com/Yusuf-Yonturk/boreas.git   # only once
+git fetch upstream
+git switch -c feature/short-name --no-track upstream/main
+```
+
+Make your change, commit it, and look at what you are about to send:
+
+```bash
+git diff --stat upstream/main...HEAD
+```
+
+Only files that belong to your change should be in the list. Leave out editor and tool folders, notes about your fork
+in the README, and changes you made only for your own setup. Then push the branch:
+
+```bash
+git push -u origin feature/short-name
+```
+
+GitHub now offers to open the pull request, and its text box already holds a short template. Fill it in like this:
+
+- **Title:** the part you changed, then what it does. Example: `camera: add a test button next to the camera switch`
+- **What does this change?** What the user sees now, and where it is in the window. Add a screenshot if it is visible.
+- **How was it tested?** The test command, your laptop model, distribution and kernel (`uname -r`), and what you tried by
+  hand. If you could not test something, say so.
+
+It does not have to be perfect. Open it, and we can fix the rest in the review.
 
 ## Code guidelines
 
