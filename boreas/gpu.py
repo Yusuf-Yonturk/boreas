@@ -496,8 +496,10 @@ def _detach_dgpu() -> None:
     if users:
         restore()
         raise GpuBusy(users)
+    # rmmod, not modprobe -r: modprobe also removes the soft dependencies set in modprobe.d. With a
+    # "softdep nvidia pre: amdgpu" line that unloads the iGPU driver, and the display is gone.
     for m in NV_MODULES:
-        if _loaded(m) and not _run("modprobe", "-r", m):
+        if _loaded(m) and not _run("rmmod", m):
             # do not leave it half done: reload what was loaded and restart the services
             _run("modprobe", "nvidia_drm")
             restore()

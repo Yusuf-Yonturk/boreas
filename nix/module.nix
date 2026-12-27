@@ -157,7 +157,7 @@ in
     systemd.services.boreasd = {
       wantedBy = [ "multi-user.target" ];
       environment.BOREAS_SOCKET_GROUP = cfg.socketGroup;
-      # systemctl for the NVIDIA services and cardwire, busctl for cardwire, modprobe and modinfo
+      # systemctl for the NVIDIA services and cardwire, busctl for cardwire, modprobe, rmmod and modinfo
       # for the GPU modes, fuser to find programs holding the dGPU, nvidia-smi for its temperature
       path = [
         pkgs.kmod

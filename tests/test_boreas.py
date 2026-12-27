@@ -871,10 +871,22 @@ class TestGpu(Base):
             gpu._nvidia_users = orig
         self.assertFalse([c for c in calls if c[:2] == ("systemctl", "stop")])
 
+    def test_eco_unloads_only_the_nvidia_modules(self):
+        # issue 64: "modprobe -r" also removes the soft dependencies of a module (modprobe.d softdep
+        # lines). With amdgpu among them the iGPU driver went too, and the display with it.
+        for m in gpu.NV_MODULES + ("amdgpu",):
+            put(R + f"/sys/module/{m}/refcnt", 0)
+        calls = self._gpu_calls()
+        with patch.object(gpu, "_nvidia_users", lambda ignore=(): []):
+            gpu.set_eco(True)
+        self.assertEqual([c for c in calls if c[0] in ("modprobe", "rmmod")],
+                         [("rmmod", m) for m in ("nvidia_drm", "nvidia_modeset", "nvidia_uvm", "nvidia")])
+        self.assertEqual(get(f"{ARM}/dgpu_disable/current_value"), "1")
+
     def test_module_unload_failure_restores_and_stops_retry(self):
         for m in gpu.NV_MODULES:
             put(R + f"/sys/module/{m}/refcnt", 0)
-        calls = self._gpu_calls(lambda cmd: cmd[:2] != ("modprobe", "-r"))
+        calls = self._gpu_calls(lambda cmd: cmd[0] != "rmmod")
         orig = gpu._nvidia_users
         gpu._nvidia_users = lambda ignore=(): []
         try:
@@ -1009,7 +1021,7 @@ class TestGpu(Base):
             with self.assertRaises(OSError):
                 gpu.set_eco(True)
         self.assertTrue(os.path.exists(R + "/sys/bus/pci/rescan"))  # the device was rescanned
-        unload = calls.index(("modprobe", "-r", "nvidia"))
+        unload = calls.index(("rmmod", "nvidia"))
         self.assertIn(("modprobe", "nvidia_drm"), calls[unload:])  # the driver was reloaded
         self.assertEqual(get(f"{ARM}/dgpu_disable/current_value"), "0")
 
@@ -1609,7 +1621,7 @@ class TestEcoNeedsNvidia(Base):
             d.tick()
             self.assertEqual(get(f"{ARM}/dgpu_disable/current_value"), "0")
             self.assertEqual(d.cfg["gpu_target"], gpu.OPTIMIZED)
-        self.assertIn(("modprobe", "-r", "nvidia"), calls)
+        self.assertIn(("rmmod", "nvidia"), calls)
         self.assertIn(("modprobe", "nvidia_drm"), calls)
         self.assertEqual(d.notice, "")
         self.assertTrue(os.path.exists(R + gpu.DGPU_SEEN))  # Eco took a built-in NVIDIA dGPU off the bus
