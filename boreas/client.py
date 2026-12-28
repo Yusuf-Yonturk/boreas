@@ -201,6 +201,14 @@ GPU_TUNE_KEYS = {"core-offset": "core_offset", "mem-offset": "mem_offset", "core
 GPU_TUNE_UNSET = {"core_lock": "off", "mem_lock": "off", "power_limit_w": "default"}
 
 
+def update_mode(mode: int, data: dict, **kw) -> int:
+    """Edit a mode; exit code 1 when it was stored but the hardware refused a part of it."""
+    error = (call("update_mode", mode=mode, data=data, **kw) or {}).get("error")
+    if error:
+        print(f"error: {error}", file=sys.stderr)
+    return 1 if error else 0
+
+
 def gpu_tune_command(args: list[str]) -> int:
     """boreasctl gpu-tune ...: edits the active mode's gpu_apply / gpu_tune through update_mode."""
     mode = call("status")["mode"]
@@ -210,11 +218,9 @@ def gpu_tune_command(args: list[str]) -> int:
                           "driver": call("status").get("gpu_tune")}, indent=2, ensure_ascii=False))
         return 0
     if args in (["on"], ["off"]):
-        call("update_mode", mode=mode, data={"gpu_apply": args[0] == "on"}, timeout=60)
-        return 0
+        return update_mode(mode, {"gpu_apply": args[0] == "on"}, timeout=60)
     if args == ["reset"]:
-        call("update_mode", mode=mode, data={"gpu_apply": False, "gpu_tune": {}}, timeout=60)
-        return 0
+        return update_mode(mode, {"gpu_apply": False, "gpu_tune": {}}, timeout=60)
     if len(args) != 2 or args[0] not in GPU_TUNE_KEYS:
         print(USAGE, file=sys.stderr)
         return 2
@@ -226,8 +232,7 @@ def gpu_tune_command(args: list[str]) -> int:
     except ValueError:
         print(f"error: '{args[1]}' is not a number\n\n{USAGE}", file=sys.stderr)
         return 2
-    call("update_mode", mode=mode, data={"gpu_tune": tune}, timeout=60)
-    return 0
+    return update_mode(mode, {"gpu_tune": tune}, timeout=60)
 
 
 NAMES = {"sessiz": 2, "silent": 2, "quiet": 2, "dengeli": 0, "balanced": 0, "turbo": 1, "performance": 1}
@@ -422,17 +427,17 @@ def main(argv: list[str] | None = None) -> int:
         elif a[0] == "cputemp" and len(a) > 1:
             mode = call("status")["mode"]
             temp = None if a[1] == "default" else int(a[1])
-            call("update_mode", mode=mode, data={"cpu_temp": temp})
+            return update_mode(mode, {"cpu_temp": temp})
         elif a[0] == "cpufloor" and len(a) > 1:
             mode = call("status")["mode"]
             floor = None if a[1] == "min" else int(a[1])
-            call("update_mode", mode=mode, data={"cpu_temp_floor_w": floor})
+            return update_mode(mode, {"cpu_temp_floor_w": floor})
         elif a[0] == "fan-response" and a[1:] in (["on"], ["off"]):
             call("set_fan_response", on=a[1] == "on")
         elif a[0] == "fan-response" and (a[1:] == ["default"] or len(a) == 3):
             mode = call("status")["mode"]
             up, down = (None, None) if a[1] == "default" else (int(a[1]), int(a[2]))
-            call("update_mode", mode=mode, data={"hyst_up": up, "hyst_down": down})
+            return update_mode(mode, {"hyst_up": up, "hyst_down": down})
         elif a[0] == "reapply-every":
             if len(a) != 2 or not (a[1].isascii() and a[1].isdigit()) or not (int(a[1]) == 0 or 5 <= int(a[1]) <= 3600):
                 print(USAGE, file=sys.stderr)
@@ -449,10 +454,10 @@ def main(argv: list[str] | None = None) -> int:
                 limits.pop(a[1], None)
             else:
                 limits[a[1]] = int(a[2])
-            call("update_mode", mode=mode, data={"smu_limits": limits})
+            return update_mode(mode, {"smu_limits": limits})
         elif a[0] == "co" and len(a) == 2:
             mode = call("status")["mode"]
-            call("update_mode", mode=mode, data={"co_all": None if a[1] == "default" else int(a[1])})
+            return update_mode(mode, {"co_all": None if a[1] == "default" else int(a[1])})
         elif a[0] == "reapply":
             call("reapply", boot="--boot" in a)
         elif a[0] == "game":

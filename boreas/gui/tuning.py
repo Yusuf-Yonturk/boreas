@@ -192,10 +192,14 @@ class TuningCard(QWidget):
         """What the page's Apply sends; nothing while tuning is off (the stored values stay)."""
         if not self.editable:
             return {}
-        limits = {k: s.slider.value() for k, s in self.sliders.items()
-                  if s.isVisibleTo(self) and s.slider.value() > s.slider.minimum()}
-        co = self.co.slider.value() if self.co_box.isVisibleTo(self) else CO_MAX
-        return {"smu_limits": limits, "co_all": co if co < CO_MAX else None}
+        # Hidden (tuning paused, or the CPU not asked yet) is not the user setting it back to the default:
+        # a hidden limit still holds its stored value, a hidden offset is left out and stays as it is.
+        limits = {k: s.slider.value() for k, s in self.sliders.items() if s.slider.value() > s.slider.minimum()}
+        data = {"smu_limits": limits}
+        if self.co_box.isVisibleTo(self):
+            co = self.co.slider.value()
+            data["co_all"] = co if co < CO_MAX else None
+        return data
 
     def _dirty(self, *_args):
         if not self._loading:

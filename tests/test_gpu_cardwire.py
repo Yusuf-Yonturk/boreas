@@ -181,6 +181,7 @@ class CardwireTests(CardwireIsolation):
         d.lock = threading.RLock()
         d.notice, d.eco_stuck = "", False
         d.gpu_temp_cache = (float("-inf"), None)
+        d.gpu_temp_call = daemon.monitor.SlowCall()
         gpu_engine.set_config_backend(backend)
         return d
 

@@ -8,6 +8,7 @@ change (including Fn+F5 and the KDE power profile) and when the charger is plugg
 from __future__ import annotations
 
 import collections
+import contextlib
 import copy
 import errno
 import grp
@@ -54,6 +55,7 @@ DEVICE_NAMES = ("camera", "touchpad", "touchscreen")
 THERMAL_STALL = 3 * POLL_SECONDS
 ECO_RETRY_TICKS = 15
 MONITOR_INIT_LOCK = threading.Lock()
+GPU_TEMP_RECENT_S = 15.0  # status() shows the last dGPU temperature this long while nvidia-smi runs
 MONITOR_GPU_STATE_S = 2  # the live monitor reuses the cardwire GPU state status() saw for at most this long
 AURA_FOLLOW_STEP = 8  # a follow mode rewrites the keyboard color once a channel has moved this far
 # Screen colors (aura_frame): at most one keyboard write this often. The firmware path of a TUF laptop is
@@ -117,6 +119,9 @@ class Daemon(SystemPolicy):
     status_led_probed = False
     # live monitor: built on first use (tests build a Daemon without __init__)
     monitor_sampler: monitor.Sampler | None = None
+    gpu_temp_lock = threading.Lock()  # the two fields below and the store of a finished query
+    gpu_temp_epoch = 0        # +1 whenever the dGPU may not be queried: a query from before is not shown
+    gpu_temp_paused = False   # the cached None means "not queried", not "the query failed"
     gpu_state_seen: tuple[float, dict | None] | None = None  # (monotonic, gpu.state()) from status()
     fan_hyst_supported = None  # fan response device answered; None = not probed since it was turned on
     fan_hyst_written = None    # (up, down) Boreas last wrote since the service started
@@ -164,7 +169,9 @@ class Daemon(SystemPolicy):
         self.gpu_retry = None
         self.notice = ""
         self.thermal_notice_for = ""  # the controller error the current notice reports
-        self.gpu_temp_cache: tuple[float, int | None] = (0.0, None)
+        self.gpu_temp_cache: tuple[float, int | None] = (float("-inf"), None)
+        self.gpu_temp_call = monitor.SlowCall()
+        self.apply_errors: dict[str, str] = {}  # the parts of the running mode the hardware refused
         self.ticks = 0
         self.aura_shown: tuple[int, int, int] | None = None  # the color a follow mode last wrote
         self.aura_fan_shown: tuple[int, int, int] | None = None
@@ -296,6 +303,12 @@ class Daemon(SystemPolicy):
         self.notice = msg
         log(msg)
 
+    def write_failed(self, part: str, msg: str) -> None:
+        """The hardware refused a part of the running mode. Until it takes it, the reply to Apply names it,
+        and an Apply without an edit writes the whole mode again."""
+        self.set_notice(msg)
+        self.apply_errors[part] = msg
+
     # ---- performance mode ------------------------------------------------------
 
     def apply_mode(self, mode_id: int, write_profile: bool = True,
@@ -308,8 +321,13 @@ class Daemon(SystemPolicy):
                 mode_id = hw.BALANCED
             m = self.cfg.mode(mode_id)
             profile = hw.effective_profile(m)
+            refused = self.apply_errors
+            # a run without the profile write cannot make up for one that was refused; with an external
+            # change the profile is already in force
+            self.apply_errors = ({} if write_profile or external_profile else
+                                 {k: v for k, v in refused.items() if k == "profile"})
 
-            running_target = self.cpu.target
+            running_target, running_error = self.cpu.target, self.cpu.error
             self.cpu.stop(restore=not external_profile, handover=True)
             restore_error = self.cpu.error
             # the profile is written every time; even the same value makes the firmware
@@ -318,11 +336,16 @@ class Daemon(SystemPolicy):
                 previous_profile = hw.get_profile()
                 try:
                     hw.set_profile(profile)
-                except OSError:
+                except OSError as e:
+                    self.apply_errors = refused  # still what the running mode lacks
+                    if mode_id == self.cfg["mode"]:
+                        self.apply_errors["profile"] = str(e)
                     # Nothing of the new mode was written. The mode that keeps running gets its
                     # temperature target back instead of silently losing it.
                     if running_target is not None and self.cfg.has_mode(self.cfg["mode"]):
                         self.apply_cpu_temp(running_target, self.cfg.mode(self.cfg["mode"]))
+                    elif running_error:
+                        self.cpu.fail(running_error)  # its target was not in force before either
                     raise
                 # Every Boreas write becomes the baseline for waiting fan presses. Preserve
                 # external changes, including one seen just before our write overwrote it.
@@ -360,7 +383,7 @@ class Daemon(SystemPolicy):
                 try:
                     self.apply_fan(fan, m, factory.get(fan))
                 except (OSError, ValueError) as e:
-                    self.set_notice(f"Could not write the {fan} fan curve: {e}")
+                    self.write_failed(f"fan_{fan}", f"Could not write the {fan} fan curve: {e}")
                     if thermal_on and hw.fan_required():
                         self.cpu.fail(str(e))
                         thermal_ready = False
@@ -384,7 +407,7 @@ class Daemon(SystemPolicy):
                         if name not in ALWAYS_ATTRS:
                             self.custom_power = True
                     except (OSError, ValueError) as e:
-                        self.set_notice(f"Could not write {name}: {e}")
+                        self.write_failed(name, f"Could not write {name}: {e}")
                         if thermal_on and name in thermal.POWER_ATTRS:
                             self.cpu.fail(str(e))
                             thermal_ready = False
@@ -555,7 +578,7 @@ class Daemon(SystemPolicy):
         try:
             result = fans.fan_hysteresis_write(up, down)
         except (OSError, ValueError) as e:
-            self.set_notice(f"Could not write fan hysteresis: {e}")
+            self.write_failed("fan_response", f"Could not write fan hysteresis: {e}")
             return
         self.fan_hyst_written = (up, down)
         log(f"fan hysteresis: up {up} down {down} (DEVS {result})")
@@ -564,6 +587,7 @@ class Daemon(SystemPolicy):
         """The mode's ramp up/down. Saved values are written at every apply (the firmware may reset
         them with the profile); a mode without values gets the firmware's own value back only when
         Boreas changed it. Off or unsupported: nothing is touched."""
+        self.apply_errors.pop("fan_response", None)
         if not self.fan_response_ready():
             return
         default = tuple(self.cfg["fan_response_default"])
@@ -596,6 +620,8 @@ class Daemon(SystemPolicy):
             if (self.fan_hyst_supported and default is not None and self.fan_hyst_written is not None
                     and self.fan_hyst_written != tuple(default)):
                 self.write_fan_response(*default)
+            # off: no longer a part of the mode, a refused way back stays in the notice only
+            self.apply_errors.pop("fan_response", None)
             c["fan_response"] = False
             self.fan_hyst_written = None
             c.save()
@@ -614,13 +640,15 @@ class Daemon(SystemPolicy):
         the EPP is fixed by the kernel, so a governor change must land before the EPP write.
         The number of online CPUs comes before both: a CPU brought back gets a fresh cpufreq
         policy, which the writes below then set like the others."""
+        for part in ("cpu_governor", "cpu_boost", "cpu_cores"):
+            self.apply_errors.pop(part, None)
         self.apply_cpu_cores(m)
         epp = m.get("cpu_epp") or "auto"
         if hw.cpu_governor_choices():
             try:
                 hw.set_cpu_governor(m.get("cpu_governor") or "default")
             except (OSError, ValueError) as e:
-                self.set_notice(f"Could not write CPU governor: {e}")
+                self.write_failed("cpu_governor", f"Could not write CPU governor: {e}")
         if hw.cpu_boost_supported():
             try:
                 if epp == "auto":
@@ -628,7 +656,7 @@ class Daemon(SystemPolicy):
                 else:
                     hw.set_cpu_boost(m.get("cpu_boost") or "default", m["base"], epp=epp)
             except (OSError, ValueError) as e:
-                self.set_notice(f"Could not write CPU boost: {e}")
+                self.write_failed("cpu_boost", f"Could not write CPU boost: {e}")
             self.log_epp_fallback(epp)
         self.cpu.set_baseline(thermal.Baseline(m.get("cpu_boost") or "default",
                                                m.get("cpu_governor") or "default", m["base"], epp))
@@ -649,7 +677,7 @@ class Daemon(SystemPolicy):
         try:
             self.set_cpu_threads(m.get("cpu_cores"))
         except (OSError, ValueError) as e:
-            self.set_notice(f"Could not change the number of CPU threads: {e}")
+            self.write_failed("cpu_cores", f"Could not change the number of CPU threads: {e}")
 
     def set_cpu_threads(self, count: int | None) -> None:
         """count None touches only the CPUs Boreas took offline itself (nothing when there are
@@ -757,6 +785,24 @@ class Daemon(SystemPolicy):
             return self.cfg["cpu_tuning"] is True
         except KeyError:
             return False
+
+    def tuning_error(self, fields: set) -> str:
+        """Why the CPU tuning of the running mode is not in force; empty while tuning is off or paused."""
+        tuner = getattr(self, "tuner", None)
+        if tuner is None or not fields & {"smu_limits", "co_all"} or not self.tuning_enabled() or tuner.suspended:
+            return ""
+        m = self.cfg.mode(self.cfg["mode"])
+        if not (m.get("smu_limits") or m.get("co_all") is not None or tuner.held or tuner.co_applied is not None):
+            return ""  # nothing wanted and nothing left on the hardware
+        return tuner.error
+
+    def mode_error(self, fields: set) -> str:
+        """The first thing of the running mode the hardware refused, for the reply to Apply."""
+        if self.apply_errors:
+            return next(iter(self.apply_errors.values()))
+        if self.cpu.error and (self.cfg.mode(self.cfg["mode"]).get("cpu_temp") or thermal.DEFAULT_TEMP) < thermal.DEFAULT_TEMP:
+            return f"Could not apply the CPU temperature limit: {self.cpu.error}"
+        return self.tuning_error(fields)
 
     def log_tuning_events(self) -> None:
         tuner = getattr(self, "tuner", None)
@@ -990,7 +1036,8 @@ class Daemon(SystemPolicy):
                 if target == gpu.SMART:
                     gpu.gpu_engine.get().request("smart")
                 else:
-                    gpu.set_eco(want_eco)
+                    with self.no_nvidia_smi() if want_eco else contextlib.nullcontext():
+                        gpu.set_eco(want_eco)
             except gpu.GpuBusy as e:
                 self.eco_stuck = e.hard
                 self.set_notice(f"Eco postponed, dGPU in use: {', '.join(e.users)}. "
@@ -1109,19 +1156,43 @@ class Daemon(SystemPolicy):
         ts, val = self.gpu_temp_cache
         if time.monotonic() - ts < 5:
             return val
-        val = None
         ultimate = (hw.get_attr("gpu_mux_mode") or hw.Attr("", None)).current == 0
         awake, _reason = self.dgpu_awake(state, ultimate)
-        if awake and (ultimate or hw.ac_online()):
-            try:
-                r = subprocess.run(["nvidia-smi", "--query-gpu=temperature.gpu",
-                                    "--format=csv,noheader,nounits"],
-                                   capture_output=True, text=True, timeout=3)
-                val = round(float(r.stdout.strip().splitlines()[0]))  # newer drivers print decimals
-            except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-                pass
-        self.gpu_temp_cache = (time.monotonic(), val)
-        return val
+        if not awake or not (ultimate or hw.ac_online()):
+            with self.gpu_temp_lock:
+                self.gpu_temp_epoch += 1
+                self.gpu_temp_paused = True
+                self.gpu_temp_cache = (time.monotonic(), None)
+            return None
+        # status() holds self.lock: with a recent answer (a value, or a query that failed) it does not wait,
+        # the next status has the new one
+        recent = time.monotonic() - ts < GPU_TEMP_RECENT_S and (val is not None or not self.gpu_temp_paused)
+        if self.gpu_temp_call.run(self.read_gpu_temp, 0 if recent else monitor.NVSMI_TIMEOUT + 0.5):
+            return self.gpu_temp_cache[1]
+        return val if recent else None
+
+    @contextlib.contextmanager
+    def no_nvidia_smi(self):
+        """Around the switch to Eco: Boreas's own nvidia-smi would count as a user of the dGPU and postpone
+        it. The monitor runs outside self.lock, so no new query may start until the switch is over."""
+        with self.gpu_temp_call.hold(), self.sampler().smi.hold():
+            for call in (self.gpu_temp_call, self.sampler().smi):
+                call.join(monitor.NVSMI_TIMEOUT + 0.5)
+            yield
+
+    def read_gpu_temp(self) -> None:
+        val, epoch = None, self.gpu_temp_epoch
+        try:
+            r = subprocess.run(["nvidia-smi", "--query-gpu=temperature.gpu",
+                                "--format=csv,noheader,nounits"],
+                               capture_output=True, text=True, timeout=3)
+            val = round(float(r.stdout.strip().splitlines()[0]))  # newer drivers print decimals
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            pass
+        with self.gpu_temp_lock:
+            if epoch == self.gpu_temp_epoch:
+                self.gpu_temp_paused = False
+                self.gpu_temp_cache = (time.monotonic(), val)
 
     @staticmethod
     def dgpu_awake(state: dict | None, ultimate: bool) -> tuple[bool, str]:
@@ -1179,14 +1250,14 @@ class Daemon(SystemPolicy):
             return "battery"  # every nvidia-smi call delays the dGPU's sleep in hybrid on battery
         return reason
 
+    def sampler(self) -> monitor.Sampler:
+        with MONITOR_INIT_LOCK:
+            if self.monitor_sampler is None:
+                self.monitor_sampler = monitor.Sampler()
+            return self.monitor_sampler
+
     def monitor_sample(self, gpu_wanted: bool = True, fresh: bool = False) -> dict:
-        sampler = self.monitor_sampler
-        if sampler is None:
-            with MONITOR_INIT_LOCK:
-                if self.monitor_sampler is None:
-                    self.monitor_sampler = monitor.Sampler()
-                sampler = self.monitor_sampler
-        out = sampler.sample(self.monitor_gpu_state() if gpu_wanted else "skipped", fresh=fresh)
+        out = self.sampler().sample(self.monitor_gpu_state() if gpu_wanted else "skipped", fresh=fresh)
         if out["gpu_temp"] is not None:
             # the same reading serves status(): no second nvidia-smi call while the window is open
             self.gpu_temp_cache = (time.monotonic(), round(out["gpu_temp"]))
@@ -1723,7 +1794,8 @@ class Daemon(SystemPolicy):
             self.retry_cardwire()
             if self.ticks % ECO_RETRY_TICKS == 0 and self.eco_pending():
                 try:
-                    gpu.set_eco(True)
+                    with self.no_nvidia_smi():
+                        gpu.set_eco(True)
                     self.set_notice("The postponed Eco mode has been applied.")
                 except gpu.GpuBusy:
                     pass
@@ -1901,8 +1973,10 @@ class Daemon(SystemPolicy):
                     if a.max is not None:
                         value = min(value, a.max)
                     if a.current == value:
+                        self.apply_errors.pop(name, None)
                         continue
                     if hw.set_attr(name, value):
+                        self.apply_errors.pop(name, None)
                         n += 1
                         if name not in ALWAYS_ATTRS:
                             self.custom_power = True
@@ -2787,15 +2861,26 @@ class Daemon(SystemPolicy):
                             changed.add(k)
                         entry[k] = value
                 c.save()
+                written = set(req["data"]) - {"name"}  # a new name alone writes nothing
+
+                def reply() -> dict:
+                    # stored either way; "error" says what the hardware refused
+                    error = self.mode_error(written) if mode_id == c["mode"] and written else ""
+                    return {"mode": entry, **({"error": error} if error else {})}
+                # An apply that failed has stored its fields, so the same request again changes nothing:
+                # it is the user's retry and writes the whole mode.
+                retry = bool(written) and not changed and bool(self.apply_errors)
+                tuning_retry = bool(self.tuning_error(written))
                 # Applying the GPU tuning is the user's own act: it also lifts the crash guard.
                 gpu_explicit = bool({"gpu_apply", "gpu_tune"} & set(req["data"])) and (
-                    bool(changed & {"gpu_apply", "gpu_tune"}) or (self.gpu_tuner is not None and self.gpu_tuner.blocked))
-                if mode_id == c["mode"] and not (changed == {"battery"} and self.last_ac):
+                    bool(changed & {"gpu_apply", "gpu_tune"}) or (
+                        self.gpu_tuner is not None and bool(self.gpu_tuner.blocked or self.gpu_tuner.error)))
+                if mode_id == c["mode"] and (retry or not (changed == {"battery"} and self.last_ac)):
                     if self.last_ac:
                         changed.discard("battery")
                     # The UI also sends the unchanged fields. When only temperature, floor, boost or
                     # governor was edited, do not reset the profile and disturb the fan/power settings.
-                    if changed - {"cpu_temp", "cpu_temp_floor_w", "cpu_boost", "cpu_governor", "name",
+                    if retry or changed - {"cpu_temp", "cpu_temp_floor_w", "cpu_boost", "cpu_governor", "name",
                                   *HYST_KEYS, "cpu_epp", "cpu_cores", "smu_limits", "co_all",
                                   "gpu_apply", "gpu_tune"}:
                         if gpu_explicit:
@@ -2804,14 +2889,14 @@ class Daemon(SystemPolicy):
                             self.apply_mode(mode_id)
                         gpu_explicit = False  # apply_mode wrote the tuning
                     else:
-                        if changed & {"smu_limits", "co_all"}:
+                        if changed & {"smu_limits", "co_all"} or tuning_retry:
                             # a removed limit can only go back to the firmware's through a profile write
                             if self.apply_tuning(entry):
                                 if gpu_explicit:
                                     self.apply_mode(mode_id, gpu_explicit=True)
                                 else:
                                     self.apply_mode(mode_id)
-                                return {"mode": entry}
+                                return reply()
                         if changed & set(HYST_KEYS):
                             self.apply_fan_response(entry)
                         if changed & {"cpu_boost", "cpu_governor", "cpu_epp", "cpu_cores"}:
@@ -2832,7 +2917,7 @@ class Daemon(SystemPolicy):
                                         f"{f' +floor {floor}W' if enabled and floor else ''}")
                     if gpu_explicit:
                         self.tune_gpu(entry, explicit=True)
-                return {"mode": entry}
+                return reply()
             if cmd == "default_curve":
                 fan = req["fan"]
                 if fan not in fans.FANS:

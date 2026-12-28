@@ -295,6 +295,26 @@ class TestFanResponseDaemon(Base):
         read.assert_not_called()
 
 
+class TestFanResponseRefused(Base):
+    def test_a_refused_write_is_forgotten_once_it_is_not_wanted(self):
+        for back in ("default", "off"):
+            with self.subTest(back=back):
+                wmi_tree()
+                d = daemon.Daemon(config.Config())
+                d.handle({"cmd": "set_fan_response", "on": True})
+
+                def edit(**data):
+                    return d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": data})
+                with patch.object(fans, "fan_hysteresis_write", side_effect=OSError(errno.EIO, "io")):
+                    self.assertIn("fan hysteresis", edit(hyst_up=5, hyst_down=4)["error"])
+                if back == "default":
+                    self.assertNotIn("error", edit(hyst_up=None, hyst_down=None))
+                else:
+                    d.handle({"cmd": "set_fan_response", "on": False})
+                self.assertNotIn("error", edit(cpu_boost="disabled"))
+                edit(cpu_boost="default")
+
+
 class TestFanResponseCli(Base):
     def test_commands(self):
         calls = []

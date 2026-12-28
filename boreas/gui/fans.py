@@ -323,7 +323,10 @@ class FansWindow(QWidget):
         self.edits = 0        # counts changes, so a reply can tell whether it is still current
         self.unsaved = False
         self.editors: dict[str, CurveEditor] = {}
+        self.curve_missed: set[str] = set()  # fans saved without a curve because it had not arrived yet
         self.curve_ready: set[str] = set()  # fans whose editor shows a curve of the mode on screen
+        self.curve_kept: set[str] = set()  # fans that had one when a factory curve was asked for
+        self.curve_request: dict[str, int] = {}  # the last request per fan: an older reply is ignored
         fl.addSpacing(uv(10))
         for fan in main.status.get("fan_curves", []):
             ed = CurveEditor(_(TITLES[fan]), fan)
@@ -571,7 +574,7 @@ class FansWindow(QWidget):
     def _tab_cards(self, key: str) -> list:
         """What a tab shows; the tab is hidden when every one of these is hidden on this hardware."""
         if key == "fans":
-            return []          # always shown: the Factory curve button there resets every tab
+            return []          # always shown
         if key == "power":
             return [self.power_card, self.pil_card]
         if key == "processor":
@@ -913,6 +916,8 @@ class FansWindow(QWidget):
             self.tuning_card.load(self.entry)
             self.gpu_panel.load(self.entry)
             self.curve_ready = set()
+            self.curve_missed = set()
+            self.curve_kept = set()
             for fan, ed in self.editors.items():
                 curve = self.entry.get(f"fan_{fan}")
                 if curve:
@@ -966,52 +971,45 @@ class FansWindow(QWidget):
         # Until the reply arrives the editor still draws the previous curve (another mode's,
         # or the one being reset): Apply must not save that as this mode's curve.
         mode = self.mode_id
-        self.curve_ready.discard(fan)
+        request = self.curve_request[fan] = self.curve_request.get(fan, 0) + 1
+        if fan in self.curve_ready:
+            self.curve_kept.add(fan)
+            self.curve_ready.discard(fan)
 
         def done(r):
-            if mode != self.mode_id:
+            if mode != self.mode_id or request != self.curve_request[fan]:
                 return
+            kept = fan in self.curve_kept
+            self.curve_kept.discard(fan)
             if isinstance(r, Exception):
+                if kept:
+                    self.curve_ready.add(fan)  # still the mode's own curve on the screen
+                    if fan in self.curve_missed:
+                        # Apply went out in between and saved the mode without it
+                        self.curve_missed.discard(fan)
+                        self._dirty()
                 self.result_icon.hide()
                 self.result.setText(tr_msg(str(r)))
                 return
+            if fan in self.curve_ready:
+                return  # dragged while the request was on its way: the user's own curve stays
             self.editors[fan].set_curve(r["curve"])
             self.curve_ready.add(fan)
+            if fan in self.curve_missed:
+                # Apply went out before this curve was here, so the mode was saved without it
+                self.curve_missed.discard(fan)
+                self._dirty()
         run_async(lambda: self.main.call("default_curve", fan=fan, mode=mode), done)
 
     def _factory(self):
-        # factory settings: reset the curves, the power limits and both check boxes
+        # only what the fan card shows: the temperature target, the power limits and the rest of the mode stay
         for fan in self.editors:
             self._load_default(fan)
         self.fans_apply.setChecked(False)
-        self.power_apply.setChecked(False)
-        self._power_battery = None
-        for key in ("ppt", "nv"):
-            for name in self._power_ac[key]:
-                a = self.main.status.get("attrs", {}).get(name) or {}
-                if a.get("default") is not None:
-                    self._power_ac[key][name] = a["default"]
-        self._show_power_values()
-        if self.cpu_governor_cb is not None:
-            self.cpu_governor_cb.setCurrentIndex(0)
-        if self.cpu_boost_cb is not None:
-            self._fill_boost_items(performance=False, keep="default")
-        if self.cpu_temp:
-            self.cpu_temp.slider.setValue(self.cpu_temp.slider.maximum())
-        if self.cpu_floor:
-            self.cpu_floor.slider.setValue(self.cpu_floor.slider.minimum())
         if self.hyst_up is not None:
             fr = self._fan_response()
             for sl, key in ((self.hyst_up, "up"), (self.hyst_down, "down")):
                 sl.slider.setValue(fr.get(f"default_{key}") or 3)
-        if self.fw_profile_cb is not None:
-            self.fw_profile_cb.setCurrentIndex(0)
-        if self.cpu_epp_cb is not None:
-            self.cpu_epp_cb.setCurrentIndex(0)
-        self._sync_epp_enabled()
-        if self.cpu_cores is not None:
-            self.cpu_cores.slider.setValue(self.cpu_cores.slider.maximum())
-        self.mode_command.clear()
         self._dirty()
 
     def _add_mode(self):
@@ -1095,6 +1093,7 @@ class FansWindow(QWidget):
         for fan, ed in self.editors.items():
             # a curve that is not this mode's yet is saved as "none": the firmware curve
             data[f"fan_{fan}"] = list(ed.curve) if fan in self.curve_ready else None
+        self.curve_missed = set(self.editors) - self.curve_ready if data["fans_apply"] else set()
         mode = self.mode_id
         sent = self.edits
         self._set_status("Applying…")
@@ -1116,7 +1115,8 @@ class FansWindow(QWidget):
             elif mode == self.mode_id:
                 # something changed while the request was on its way: that part is not saved
                 self.unsaved = self.edits != sent
-                self._set_status("Not saved" if self.unsaved else "Saved")
+                error = r.get("error")  # stored, but the hardware refused a part of it
+                self._set_status("Not saved" if self.unsaved else error or "Saved")
             if token is not None:
                 self.main.release_mode(token)
             else:
