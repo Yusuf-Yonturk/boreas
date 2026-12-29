@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'Авто ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'З якого пресету ASUS (Тихий, Збалансований, Продуктивність) починається цей режим. Початкові налаштування вентиляторів і потужності беруться з нього, а ваші записуються поверх. Зазвичай залиште «Авто».',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Як швидко процесор розганяється під навантаженням. Варіанти ближче до швидкості чутливіші, але гарячіші; варіанти ближче до батареї холодніші й працюють довше. За CPU Boost: слідує вибору CPU Boost; Макс. найшвидший, Ощадний і Вимкнено витрачають найменше батареї.',
+    'CPU core clocks': 'Частоти ядер ЦП',
+    'Highest {top} MHz, average {avg} MHz': 'Найвища {top} МГц, середня {avg} МГц',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'Процесор повідомив про апаратну помилку, коли андервольтинг був увімкнений. Спробуйте менший зсув.',
+    'The kernel log cannot be read, so processor errors are not checked.': 'Не вдається прочитати журнал ядра Linux, тому помилки процесора не перевіряються.',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'Ядра мають окремі значення Curve Optimizer у BIOS. Boreas не може їх відновити, тому залишає без змін.',
+    'Peak {peak} MHz': 'Пік {peak} МГц',
+    'Click to type a value': 'Клацніть, щоб ввести значення',
 }

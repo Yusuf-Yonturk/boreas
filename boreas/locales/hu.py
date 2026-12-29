@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Melyik ASUS-előbeállításból (Csendes, Kiegyensúlyozott, Teljesítmény) indul ez a mód. A ventilátorok és a teljesítmény kiinduló beállításai innen jönnek, a tieid ezekre íródnak rá. Általában hagyd Auto értéken.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Milyen gyorsan gyorsul fel a processzor terhelés alatt. A sebesség felé hajló lehetőségek gördülékenyebbek, de melegebbek; az akku felé hajlók hűvösebbek és tovább bírják. A CPU Boost szerint: a CPU Boost választását követi; a Max a leggyorsabb, a Hatékony és a Letiltva fogyasztja a legkevesebb akkut.',
+    'CPU core clocks': 'CPU-magok órajele',
+    'Highest {top} MHz, average {avg} MHz': 'Legmagasabb {top} MHz, átlag {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'A processzor hardverhibát jelzett, miközben az alulfeszültség be volt kapcsolva. Próbálkozzon kisebb eltolással.',
+    'The kernel log cannot be read, so processor errors are not checked.': 'A kernelnapló nem olvasható, ezért a processzorhibák ellenőrzése nem történik meg.',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'A magoknak külön Curve Optimizer értékeik vannak a BIOS-ban. A Boreas nem tudja visszaállítani őket, ezért változatlanul hagyja azokat.',
+    'Peak {peak} MHz': 'Csúcs {peak} MHz',
+    'Click to type a value': 'Kattintson az érték beírásához',
 }

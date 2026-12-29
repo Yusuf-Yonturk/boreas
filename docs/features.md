@@ -54,7 +54,7 @@ The last column shows what Boreas uses on Linux for each feature.
 | Charge limit | ✓ | `charge_control_end_threshold` |
 | One-time full charge (back to the limit when full or unplugged; `boreasctl charge full`) | ✓ | `charge_control_end_threshold`, not saved |
 | Battery details: health, Wh, cycles, time left | ✓ (what the firmware reports) | `power_supply` `energy_*` / `charge_*`, `cycle_count` |
-| Live monitor: temperature, fan, power, load and memory graphs of the last 5 minutes (`boreasctl monitor` prints one sample) | ✓ (see notes) | hwmon, `powercap` RAPL, `/proc/stat`, `/proc/meminfo`, `cpufreq`, `nvidia-smi` only while the dGPU is awake |
+| Live monitor: temperature, fan, power, load, memory and CPU core clock graphs of the last 5 minutes (`boreasctl monitor` prints one sample) | ✓ (see notes) | hwmon, `powercap` RAPL, `/proc/stat`, `/proc/meminfo`, `cpufreq`, `nvidia-smi` only while the dGPU is awake |
 | Battery voltage, manufacturer, technology and live watts | ✓ (what the firmware reports) | `power_supply` `voltage_now`, `manufacturer`, `technology`, `power_now` / `current_now` |
 | Charge limit presets 60 / 80 / 100 % | ✓ (Fans and power page) | `charge_control_end_threshold` |
 | Sleep type (s2idle / deep) | ✓ (see notes) | `/sys/power/mem_sleep` |
@@ -143,7 +143,7 @@ measured. Off until you switch it on in the CPU tuning card (Fans and power page
 `boreasctl tuning on`. Then each mode can carry SMU power limits and a Curve Optimizer offset
 (`boreasctl smu-limit`, `boreasctl co`). Only Dragon Range / Raphael (family 0x19 model 0x61) for now.
 The values are lost at restart. If the computer stops while they are on and within two minutes of a
-new value, Boreas pauses CPU tuning at the next start. See [cpu-smu.md](cpu-smu.md#power-limits-and-curve-optimizer).
+new value or of waking from sleep, Boreas pauses CPU tuning at the next start. See [cpu-smu.md](cpu-smu.md#power-limits-and-curve-optimizer).
 
 **GPU modes.** Eco, Standard, Optimized and Ultimate. cardwire adds Smart.
 
@@ -330,6 +330,11 @@ away, and a power figure above 1.25 times the dGPU's power limit, or above 125 W
 100 W or unknown, is dropped (some drivers report a bogus first reading). `boreasctl monitor` waits half a
 second between two readings, so its one sample carries real power, load and dGPU figures. A sample is shared
 for half a second between clients. Click a legend entry to hide that line.
+Turn the wheel over a graph to zoom the time axis of every graph, down to the last 15 seconds; while the
+monitor is paused, the zoom follows the pointer. Scroll sideways or hold Shift to move, and double click to
+show the 5 minutes again.
+The CPU core clocks card draws one line per physical core (the faster of its two threads), named after the
+core's first CPU number. One core at full boost can heat the CPU while the average load and clock stay low.
 
 **System information.** Settings --> System information shows the model, BIOS, kernel, distribution,
 processor, memory, graphics cards with their drivers, disks, network devices, sound cards, the battery

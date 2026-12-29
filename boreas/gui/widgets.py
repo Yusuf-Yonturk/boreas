@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import html
 
-from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel,
-                               QLayout, QPushButton, QScrollArea, QSizePolicy, QSlider, QStyle, QToolTip,
+                               QLayout, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QSlider, QStyle, QToolTip,
                                QVBoxLayout, QWidget)
 
 from .. import prefs
+from ..i18n import _
 from .common import T, bus, u, uv
 
 
@@ -444,6 +445,150 @@ class ControlRow(QWidget):
         return _head_width(self.info)
 
 
+class TypedValue(QLabel):
+    """The value next to a slider. A click on it, or a digit or Enter on the slider, opens a field for an
+    exact number: Enter or leaving the field takes it, Escape does not."""
+
+    typed = Signal()  # after slider.valueChanged; a slider that acts on its release needs it
+
+    def __init__(self, slider: QSlider, unit: str = "", owner: ValueSlider | None = None):
+        super().__init__()
+        self.slider, self.unit, self.owner = slider, unit, owner
+        self.leaving = False  # valueChanged comes from the field losing the focus, maybe in a mouse press
+        self.setCursor(Qt.IBeamCursor)
+        self.setToolTip(_("Click to type a value"))
+        self.edit = QLineEdit(self)
+        self.edit.setStyleSheet("QLineEdit{padding:0 2px}")
+        self.edit.setLayoutDirection(Qt.LeftToRight)  # "-12" keeps its order
+        self.edit.setAccessibleName(slider.accessibleName())
+        self.edit.hide()
+        self.edit.installEventFilter(self)
+        slider.installEventFilter(self)
+        slider.valueChanged.connect(self.cancel)
+        slider.rangeChanged.connect(self.cancel)
+
+    def open(self, text: str | None = None) -> None:
+        if not self.slider.isEnabled():
+            return
+        if not self.edit.isHidden():
+            self.edit.setFocus()  # a click next to the field keeps what was typed
+            return
+        v = self.slider.value()
+        shown = str(prefs.temp_number(v) if self.owner is not None and self.owner.temperature else v)
+        if self._word_at_minimum() and v == self.slider.minimum():
+            shown = self.owner.min_text  # the number there is not one the setting can have
+        rtl = self.layoutDirection() == Qt.RightToLeft
+        self.edit.setAlignment((Qt.AlignLeft if rtl else Qt.AlignRight) | Qt.AlignVCenter)
+        self.edit.setText(shown)
+        self._place()
+        self.edit.show()
+        self.edit.setFocus()
+        self.edit.selectAll()
+        if text:
+            self.edit.insert(text)
+
+    def cancel(self, *_args) -> None:
+        self.close_edit(self.edit.hasFocus())
+
+    def close_edit(self, focus: bool) -> None:
+        if self.edit.isHidden():
+            return
+        self.edit.setModified(False)  # losing the focus must not take the text
+        if focus:
+            self.slider.setFocus()
+        self.edit.hide()
+
+    def commit(self, leaving: bool = False) -> None:
+        v = self.parse(self.edit.text()) if self.edit.isModified() else self.slider.value()
+        if v is None and not leaving:
+            self.edit.selectAll()  # not a value: the field stays open
+            return
+        self.close_edit(not leaving)  # first: a question the new value opens takes the focus
+        if v is None:
+            return
+        v = max(self.slider.minimum(), min(self.slider.maximum(), v))
+        if v != self.slider.value():
+            self.leaving = leaving
+            try:
+                self.slider.setValue(v)
+            finally:
+                self.leaving = False
+            self.typed.emit()
+
+    def _word_at_minimum(self) -> bool:
+        """The lowest position means "no limit" (Off, Default), not the lowest limit."""
+        return self.owner is not None and bool(self.owner.min_text)
+
+    def parse(self, text: str) -> int | None:
+        """A number, with or without the unit, or one of the words the slider shows at its ends."""
+        text = text.strip().casefold()
+        o = self.owner
+        for i, word in o.words() if o is not None else ():
+            if word and text == word.casefold():
+                return i
+        temperature = o is not None and o.temperature
+        unit = (prefs.temp_unit_symbol() if temperature else o.unit if o is not None else self.unit).strip().casefold()
+        for suffix in (unit, unit.lstrip("°")):
+            if suffix and text.endswith(suffix):
+                text = text[:-len(suffix)].strip()
+                break
+        try:
+            v = int(text)
+        except ValueError:
+            return None
+        if temperature:
+            return prefs.temp_celsius(v)
+        if v and self._word_at_minimum():
+            return max(v, self.slider.minimum() + 1)  # too low a limit is the lowest one, not none; 0 is none
+        return v
+
+    def _place(self) -> None:
+        h = min(self.height(), uv(28))
+        self.edit.setGeometry(0, (self.height() - h) // 2, self.width(), h)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.open()
+        else:
+            super().mousePressEvent(e)
+
+    def eventFilter(self, obj, e):
+        edit = self.__dict__.get("edit")
+        if edit is None:
+            return False  # Qt still asks while the page is being deleted, when the attributes are gone
+        kind = e.type()
+        if obj is edit:
+            if edit.isHidden():
+                return False
+            if kind == QEvent.FocusOut and e.reason() != Qt.PopupFocusReason:
+                if e.reason() == Qt.ActiveWindowFocusReason:
+                    self.slider.setFocus()  # where the focus is when the window comes back
+                self.commit(leaving=True)
+            elif kind in (QEvent.KeyPress, QEvent.ShortcutOverride) and e.key() in (
+                    Qt.Key_Escape, Qt.Key_Return, Qt.Key_Enter):
+                e.accept()  # a dialog around it must not close
+                if kind == QEvent.KeyPress:
+                    if e.key() == Qt.Key_Escape:
+                        self.cancel()
+                    else:
+                        self.commit()
+                return True
+        elif kind == QEvent.KeyPress and not e.modifiers() & (
+                Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier):
+            text = e.text()
+            if e.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_F2):
+                self.open()
+                return True
+            if text and (text.isdigit() or text == "-"):
+                self.open(text)
+                return True
+        return False
+
+
 class ValueSlider(QWidget):
     def __init__(self, label: str, lo: int, hi: int, value: int, unit: str, max_text: str = "", min_text: str = "",
                  info: str = "", temperature: bool = False):
@@ -464,7 +609,8 @@ class ValueSlider(QWidget):
         self.slider.setFixedHeight(max(u(28), 22))  # do not clip the handle (negative margin)
         self.slider.setRange(lo, hi)
         self.slider.setValue(value)
-        self.value = QLabel()
+        self.slider.setAccessibleName(label)
+        self.value = TypedValue(self.slider, owner=self)
         # wide enough for the longest caption and fixed: a width that followed the text would resize the
         # slider under the pointer in the middle of a drag
         self.value.setFixedWidth(self.value_width())
@@ -485,6 +631,10 @@ class ValueSlider(QWidget):
         texts += [self._caption(v, unit) for v in (self.slider.minimum(), self.slider.maximum())
                   for unit in (prefs.TEMP_UNITS if self.temperature else (None,))]
         return max(u(60), max(fm.horizontalAdvance(t) for t in texts) + 2)
+
+    def words(self) -> list[tuple[int, str]]:
+        """(value, text) where the slider shows a word instead of the number."""
+        return [(self.slider.maximum(), self.max_text), (self.slider.minimum(), self.min_text)]
 
     def _caption(self, v, unit=None) -> str:
         if self.temperature:

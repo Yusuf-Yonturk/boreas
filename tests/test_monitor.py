@@ -16,12 +16,12 @@ try:
 except ImportError:
     from test_boreas import ARM, DGPU, R, Base, enter_eco, put
 
-from boreas import client, config, daemon, gpu, monitor  # noqa: E402
+from boreas import client, config, daemon, gpu, hw, monitor  # noqa: E402
 
 RAPL = R + "/sys/class/powercap/intel-rapl:0"
 AMDGPU = R + "/sys/class/hwmon/hwmon3"
-KEYS = {"t", "cpu_temp", "igpu_temp", "gpu_temp", "fans", "cpu_w", "cpu_w_src", "battery_w", "ram_used_kb",
-        "ram_total_kb", "cpu_load", "cpu_mhz", "igpu_mhz", "gpu_w", "gpu"}
+KEYS = {"t", "cpu_temp", "ccd_temps", "igpu_temp", "gpu_temp", "fans", "cpu_w", "cpu_w_src", "battery_w", "ram_used_kb",
+        "ram_total_kb", "cpu_load", "cpu_mhz", "core_mhz", "igpu_mhz", "gpu_w", "gpu"}
 GPU_KEYS = {"state", "load", "mem_used_mb", "mem_total_mb", "clock_mhz", "pstate"}
 
 
@@ -89,6 +89,28 @@ class TestHostSample(MonitorBase):
         self.assertEqual(s["igpu_mhz"], 600)
         self.assertIsNone(s["battery_w"])     # charging
         json.dumps(s)
+
+    def test_core_clocks_without_topology_list_every_cpu(self):
+        self.assertEqual(self.sampler().host()["core_mhz"], [[0, 2000], [1, 3000]])
+
+    def test_core_clocks_join_the_threads_of_a_core(self):
+        cpu = R + "/sys/devices/system/cpu/cpu"
+        # cpu0 + cpu2 are one core, cpu1 + cpu10 another; cpu3 has core_id 0 in a second package
+        for n, khz, package, core in ((0, 2_000_000, 0, 0), (1, 3_000_000, 0, 1), (2, 4_100_400, 0, 0),
+                                      (10, 1_000_000, 0, 1), (3, 1_500_000, 1, 0)):
+            put(f"{cpu}{n}/cpufreq/scaling_cur_freq", khz)
+            put(f"{cpu}{n}/topology/physical_package_id", package)
+            put(f"{cpu}{n}/topology/core_id", core)
+        put(cpu + "4/topology/core_id", 4)  # switched off: no cpufreq reading
+        s = self.sampler().host()
+        self.assertEqual(s["core_mhz"], [[0, 4100], [1, 3000], [3, 1500]])
+        self.assertEqual(s["cpu_mhz"], 2320)  # still the mean over every thread
+
+    def test_no_cpufreq_gives_no_clocks(self):
+        for n in (0, 1):
+            os.remove(f"{R}/sys/devices/system/cpu/cpu{n}/cpufreq/scaling_cur_freq")
+        s = self.sampler().host()
+        self.assertEqual((s["cpu_mhz"], s["core_mhz"]), (None, []))
 
     def test_package_power_and_load_from_the_previous_reading(self):
         smp = self.sampler()
@@ -212,6 +234,17 @@ class TestHostSample(MonitorBase):
         s = smp.sample("skipped", fresh=True)
         self.assertEqual(s["cpu_w"], 20.0)
         self.assertEqual(s["cpu_load"], 50.0)
+
+    def test_ccd_temperatures_are_found_by_their_labels(self):
+        self.assertEqual(monitor.ccd_temps(), [])
+        d = R + hw.hwmon_by_name("k10temp")
+        for n, label, v in ((1, "Tctl", 93600), (3, "Tccd1", 88600), (4, "Tccd2", 89100), (5, "Tccd3", None)):
+            put(f"{d}/temp{n}_label", label)
+            self.addCleanup(os.remove, f"{d}/temp{n}_label")
+            if v is not None:
+                put(f"{d}/temp{n}_input", v)
+        self.assertEqual(self.sampler().host()["ccd_temps"], [[1, 88], [2, 89]])
+        self.assertEqual(monitor.cpu_temp(), 93)
 
     def test_settle_does_not_wait_with_a_recent_reading(self):
         slept = []

@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Od którego ustawienia ASUS (Cichy, Zrównoważony, Wydajność) zaczyna ten tryb. Początkowe ustawienia wentylatorów i mocy pochodzą z niego, a Twoje są zapisywane na wierzchu. Zwykle zostaw Auto.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Jak szybko procesor przyspiesza pod obciążeniem. Opcje bliżej szybkości są płynniejsze, ale cieplejsze; opcje bliżej baterii są chłodniejsze i działają dłużej. Według CPU Boost: podąża za wyborem CPU Boost; Maks jest najszybszy, Oszczędny i Wyłączony zużywają najmniej baterii.',
+    'CPU core clocks': 'Taktowanie rdzeni CPU',
+    'Highest {top} MHz, average {avg} MHz': 'Najwyższe {top} MHz, średnie {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'Procesor zgłosił błąd sprzętowy, gdy undervolting był włączony. Spróbuj mniejszego przesunięcia.',
+    'The kernel log cannot be read, so processor errors are not checked.': 'Nie można odczytać dziennika jądra systemu, więc błędy procesora nie są sprawdzane.',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'Rdzenie mają w BIOS-ie osobne wartości Curve Optimizer. Boreas nie może ich przywrócić, więc pozostawia je bez zmian.',
+    'Peak {peak} MHz': 'Szczytowe {peak} MHz',
+    'Click to type a value': 'Kliknij, aby wpisać wartość',
 }

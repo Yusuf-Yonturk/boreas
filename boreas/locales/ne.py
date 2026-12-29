@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'स्वचालित ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'यो मोड ASUS को कुन प्रिसेट (शान्त, सन्तुलित, प्रदर्शन) बाट सुरु हुन्छ। फ्यान र पावरका सुरुका सेटिङ त्यहीँबाट आउँछन्, र तपाईंका सेटिङ तिनको माथि लेखिन्छन्। प्रायः स्वचालित मा छोड्नुहोस्।',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'लोड आउँदा प्रोसेसर कति छिटो गति बढाउँछ। गतितर्फका विकल्प सहज तर तातो हुन्छन्; ब्याट्रीतर्फका विकल्प चिसो रहन्छन् र ब्याट्री लामो चल्छ। CPU Boost अनुसार: CPU Boost को छनोट मान्छ; अधिकतम सबैभन्दा छिटो हो, कुशल र असक्षम ले सबैभन्दा कम ब्याट्री खर्च गर्छन्।',
+    'CPU core clocks': 'CPU कोरका क्लक',
+    'Highest {top} MHz, average {avg} MHz': 'उच्चतम {top} MHz, औसत {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'अन्डरभोल्ट चालु हुँदा प्रोसेसरले हार्डवेयर त्रुटि रिपोर्ट गर्\u200dयो। अझ सानो अफसेट प्रयास गर्नुहोस्।',
+    'The kernel log cannot be read, so processor errors are not checked.': 'कर्नेल लग पढ्न सकिँदैन, त्यसैले प्रोसेसरका त्रुटिहरू जाँच गरिँदैनन्।',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'BIOS मा कोरहरूका छुट्टाछुट्टै Curve Optimizer मानहरू छन्। Boreas ले तिनलाई पुनर्स्थापना गर्न सक्दैन, त्यसैले तिनलाई परिवर्तन नगरी छोड्छ।',
+    'Peak {peak} MHz': 'शिखर {peak} MHz',
+    'Click to type a value': 'मान टाइप गर्न क्लिक गर्नुहोस्',
 }

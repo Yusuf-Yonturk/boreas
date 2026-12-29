@@ -25,10 +25,11 @@ SERVICE_DOWN = "(service not running: only the system part)"
 SERVICE_OLD = "(the running service is older and has no diagnostics: only the system part; restart it)"
 JOURNAL = ["journalctl", "-u", "boreasd", "-b", "--no-pager", "-n", "300", "-o", "short-iso"]
 DMESG = ["dmesg", "--ctime"]
-DMESG_RX = re.compile(r"asus|nvidia|amdgpu|boreas|wmi|hid-|acpi.*error|pcie", re.I)
+DMESG_RX = re.compile(r"asus|nvidia|amdgpu|boreas|wmi|hid-|acpi.*error|hardware error|pcie", re.I)
 DMESG_LINES = 150
 UNITS = ("boreasd.service", "asusd.service", "supergfxd.service", "power-profiles-daemon.service",
-         "nvidia-powerd.service", "cardwired.service")
+         "nvidia-powerd.service", "cardwired.service", "ryzenadj.service", "auto-cpufreq.service", "tlp.service",
+         "tuned.service", "tuned-ppd.service", "thermald.service")
 MODULES_RX = re.compile(r"^(asus\S*|hid_asus|nvidia\S*|amdgpu|boreas_smu|\S*wmi\S*|platform_profile)\s")
 # kernel command line values that name a disk
 CMDLINE_HIDE = re.compile(r"(?i)\b((?:root|resume|rootflags|cryptdevice|cryptkey|rd\.luks\.\w+|"

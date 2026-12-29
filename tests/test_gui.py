@@ -1151,6 +1151,59 @@ class TestTuningCard(CardwireIsolation):
         f._show_entry({"mode": {**self.ENTRY, "co_all": -12}})  # loading a mode never asks
         self.assertEqual(card.co.slider.value(), -12)
 
+    def test_warning_and_unreadable_log_are_shown(self):
+        from boreas import tuning
+        co = {"supported": True, "min": -30, "max": 0, "applied": -20, "readback": None}
+        f, card = self.page(self.tuning(co=co))
+        self.assertFalse(card.log_text.isVisibleTo(card))
+        card.render(self.tuning(warning=tuning.CORE_ERROR, co={**co, "log_unreadable": True}))
+        self.assertTrue(card.log_text.isVisibleTo(card))
+        self.assertTrue(card.error_text.isVisibleTo(card))
+        self.assertIn("donanım hatası", card.error_text.text())
+        card.render(self.tuning(warning=tuning.CORE_ERROR, error=tuning.CO_NOT_TAKEN, co=co))
+        self.assertIn("kabul etmedi", card.error_text.text())  # a failure comes first
+
+    def test_a_typed_offset_asks_once_and_no_puts_the_default_back(self):
+        f, card = self.page(self.tuning())
+        for answer, value in ((A.QMessageBox.No, 0), (A.QMessageBox.Yes, -12)):
+            with patch.object(A.QMessageBox, "question", return_value=answer) as ask:
+                card.co.value.open("-12")
+                card.co.value.commit()
+            ask.assert_called_once()
+            self.assertEqual(card.co.slider.value(), value)
+        self.assertTrue(f.unsaved)
+
+    def test_a_typed_offset_left_by_a_click_is_asked_about_at_apply(self):
+        f, card = self.page(self.tuning())
+        for answer, sent in ((A.QMessageBox.No, []), (A.QMessageBox.Yes, [-12])):
+            self.sent.clear()
+            with patch.object(A.QMessageBox, "question", return_value=answer) as ask:
+                card.co.value.open("-12")
+                card.co.value.commit(leaving=True)
+                ask.assert_not_called()  # not inside the click that left the field
+                f._apply()
+                ask.assert_called_once()
+            self.assertEqual([kw["data"]["co_all"] for cmd, kw in self.sent if cmd == "update_mode"], sent)
+
+    def test_no_question_about_an_offset_that_is_not_sent(self):
+        f, card = self.page(self.tuning())
+        card.co.value.open("-12")
+        card.co.value.commit(leaving=True)
+        card.render(self.tuning(enabled=False))
+        self.sent.clear()
+        with patch.object(A.QMessageBox, "question") as ask:
+            f._apply()
+        ask.assert_not_called()
+        self.assertEqual([("co_all" in kw["data"]) for cmd, kw in self.sent if cmd == "update_mode"], [False])
+
+    def test_a_mode_loaded_while_typing_closes_the_field(self):
+        f, card = self.page(self.tuning())
+        s = card.sliders["stapm_w"]
+        s.value.open("95")
+        f._show_entry({"mode": dict(self.ENTRY)})  # the same value in the new mode
+        self.assertTrue(s.value.edit.isHidden())
+        self.assertEqual(s.slider.value(), s.slider.minimum())
+
     def test_co_block_hidden_without_caps(self):
         f, card = self.page(self.tuning(co={"supported": False}))
         self.assertFalse(card.co_box.isVisibleTo(card))
@@ -4384,6 +4437,9 @@ class TestRefreshAndErrors(CardwireIsolation):
         w.charge.triggerAction(A.QSlider.SliderPageStepAdd)
         for _ in range(3):
             qa.processEvents()
+        w.charge_row.value.open("93")
+        w.charge_row.value.commit()
+        self.assertEqual(sent[-1], ("set_charge_limit", {"hold": ("charge", 95), "value": 95}))  # steps of 5
         self.assertIn(("set_kbd", {"hold": ("kbd", 1), "brightness": 1, "profile": None}), sent)
         self.assertIn(("set_charge_limit", {"hold": ("charge", 85), "value": 85}), sent)
 

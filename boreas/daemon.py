@@ -23,7 +23,7 @@ import threading
 import time
 import traceback
 
-from . import __version__, aura, diagnostics, fans, fnlock, games, gpu, gpu_cardwire, gpu_holders, gpu_tune, hw, keylayout, keys, monitor, thermal, tuning
+from . import __version__, aura, diagnostics, fans, fnlock, games, gpu, gpu_cardwire, gpu_holders, gpu_tune, hw, keylayout, keys, monitor, ryzen, thermal, tuning
 from .keyactions import GUI_ACTIONS
 from .syspolicy import SystemPolicy
 from .config import (BUILTIN, FAN_LED_VALUES, KEY_ACTIONS, MAX_GAME_PROFILES, MAX_KBD_PROFILES, Config,
@@ -119,6 +119,9 @@ class Daemon(SystemPolicy):
     status_led_probed = False
     # live monitor: built on first use (tests build a Daemon without __init__)
     monitor_sampler: monitor.Sampler | None = None
+    tuning_warned: frozenset = frozenset()  # the offsets the core error notice was shown for
+    ryzenadj_dismissed = 0  # the pid the user closed the notice for
+    ryzenadj_seen = 0
     gpu_temp_lock = threading.Lock()  # the two fields below and the store of a finished query
     gpu_temp_epoch = 0        # +1 whenever the dGPU may not be queried: a query from before is not shown
     gpu_temp_paused = False   # the cached None means "not queried", not "the query failed"
@@ -212,6 +215,8 @@ class Daemon(SystemPolicy):
         except OSError as e:
             log(f"tuning: could not read the state files: {e}")
         self.log_tuning_events()
+        if self.tuner.crashed:
+            self._background(self.check_last_boot)
         # Firmware fan curves by (mode base, fan). Reading one resets the fans, so it is done once.
         self.factory_curves: dict[tuple[int, str], list[int]] = {}
         self.limits_checked_at = 0.0
@@ -815,6 +820,43 @@ class Daemon(SystemPolicy):
             self.set_notice(tuner.error)  # "Could not apply CPU tuning: ..." or the CO read-back
         elif not tuner.error:
             self.tuning_notice_for = ""
+        # a warning lasts as long as a mode asks for its offset, also while another mode runs
+        tuner.warned &= {e.get("co_all") for e in list(self.cfg["modes"].values())}
+        if tuner.warned - self.tuning_warned:
+            self.set_notice(tuning.CORE_ERROR)
+        elif not tuner.warned and self.notice == tuning.CORE_ERROR:
+            self.notice = ""
+        self.tuning_warned = frozenset(tuner.warned)
+
+    def check_last_boot(self) -> None:
+        """The computer stopped with an undervolt on: did a core report an error?"""
+        boot, co, since = self.tuner.crashed
+        cpus = tuning.last_boot_errors(boot, since)
+        with self.cpu_lock:
+            if cpus:
+                self.tuner.core_error(cpus, co, " in the previous boot")
+            self.log_tuning_events()
+
+    def check_ryzenadj(self) -> None:
+        """ryzenadj.service writes the same limits as the temperature target and the CPU tuning."""
+        with self.lock:
+            tuner = getattr(self, "tuner", None)
+            target = self.cfg.mode(self.cfg["mode"]).get("cpu_temp") or thermal.DEFAULT_TEMP
+            wanted = target < thermal.DEFAULT_TEMP or bool(tuner is not None and tuner.active and tuner.wanted)
+        pid = ryzen.ryzenadj_pid() if wanted else 0  # without the lock: systemd may be slow
+        if pid is None:
+            return
+        with self.lock:
+            if not pid:
+                if self.notice.startswith("ryzenadj is also writing"):
+                    self.notice = ""
+                if wanted:  # it stopped; a mode without a limit does not ask
+                    self.ryzenadj_dismissed = self.ryzenadj_seen = 0
+                return
+            self.ryzenadj_seen = pid
+            if pid == self.ryzenadj_dismissed or self.notice:  # another notice stays: asked again later
+                return
+            self.set_notice(f"ryzenadj is also writing the CPU limit (pid {pid}): the two overwrite each other's limit. Disable ryzenadj.service.")
 
     def maintain_cpu_temp(self) -> None:
         with self.cpu_lock:
@@ -1684,6 +1726,8 @@ class Daemon(SystemPolicy):
                 log(traceback.format_exc())
             try:
                 self.tick()
+                if self.ticks % 30 == 1:
+                    self.check_ryzenadj()
             except Exception:
                 log(traceback.format_exc())
             try:
@@ -1823,7 +1867,10 @@ class Daemon(SystemPolicy):
             self.maintain_cpu_temp()
             self.maintain_limits()
             self.watch_tick_at = time.monotonic()
-            if self.tuning_enabled() and not self.stopping and getattr(self, "tuner", None):
+            tuner = getattr(self, "tuner", None)
+            # switched off, there is work left only until the CPU has taken the offset back
+            left = tuner is not None and (tuner.active or tuner.pending_since is not None)
+            if tuner is not None and (self.tuning_enabled() or left) and not self.stopping:
                 self.tuner.tick()
                 self.log_tuning_events()
             self.track_temp()
@@ -3098,6 +3145,8 @@ class Daemon(SystemPolicy):
             if cmd == "gpu_recover":
                 return self.recover_dgpu()
             if cmd == "clear_notice":
+                if self.notice.startswith("ryzenadj is also writing"):
+                    self.ryzenadj_dismissed = self.ryzenadj_seen
                 self.notice = ""
                 self.migration_notice = ""
                 self.gpu_crash_notice = ""

@@ -39,6 +39,11 @@ def temp_number(c, unit: str | None = None) -> int:
     return int(round(float(c)))
 
 
+def temp_celsius(n: int) -> int:
+    """The other way round: a number in the shown unit as Celsius."""
+    return round((n - 32) * 5 / 9) if TEMP_UNIT == "f" else n
+
+
 def temp_unit_symbol(unit: str | None = None) -> str:
     return "°F" if (unit or TEMP_UNIT) == "f" else "°C"
 

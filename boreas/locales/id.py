@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'Otomatis ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Preset ASUS mana (Senyap, Seimbang, Performa) yang menjadi titik awal mode ini. Setelan awal kipas dan daya berasal darinya, lalu setelan Anda ditulis di atasnya. Biasanya biarkan di Otomatis.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Seberapa cepat prosesor menaikkan kecepatan saat ada beban. Opsi kecepatan terasa lebih responsif tetapi lebih panas; opsi baterai lebih dingin dan lebih awet. Ikuti CPU Boost: mengikuti pilihan CPU Boost; Maks paling cepat, Efisien dan Nonaktif paling hemat baterai.',
+    'CPU core clocks': 'Clock inti CPU',
+    'Highest {top} MHz, average {avg} MHz': 'Tertinggi {top} MHz, rata-rata {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'Prosesor melaporkan error perangkat keras saat undervolt aktif. Coba offset yang lebih kecil.',
+    'The kernel log cannot be read, so processor errors are not checked.': 'Log kernel tidak dapat dibaca, sehingga error prosesor tidak diperiksa.',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'Setiap inti memiliki nilai Curve Optimizer tersendiri di BIOS. Boreas tidak dapat memulihkannya, sehingga membiarkannya tidak berubah.',
+    'Peak {peak} MHz': 'Puncak {peak} MHz',
+    'Click to type a value': 'Klik untuk mengetik nilai',
 }

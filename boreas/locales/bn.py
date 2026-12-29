@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'স্বয়ংক্রিয় ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'এই মোড ASUS-এর কোন প্রিসেট (নীরব, ভারসাম্যপূর্ণ, পারফরম্যান্স) থেকে শুরু হবে। ফ্যান ও পাওয়ারের শুরুর সেটিং সেখান থেকে আসে, আপনার সেটিং তার উপরে লেখা হয়। সাধারণত স্বয়ংক্রিয় রাখুন।',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'লোড এলে প্রসেসর কত দ্রুত গতি বাড়াবে। গতির দিকের বিকল্পগুলো বেশি মসৃণ কিন্তু বেশি গরম; ব্যাটারির দিকেরগুলো ঠান্ডা থাকে ও ব্যাটারি বেশিক্ষণ চলে। CPU Boost অনুযায়ী: CPU Boost-এর পছন্দ মেনে চলে; সর্বোচ্চ সবচেয়ে দ্রুত, সাশ্রয়ী ও নিষ্ক্রিয় সবচেয়ে কম ব্যাটারি খরচ করে।',
+    'CPU core clocks': 'CPU কোরের ক্লক',
+    'Highest {top} MHz, average {avg} MHz': 'সর্বোচ্চ {top} MHz, গড় {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'আন্ডারভোল্ট চালু থাকার সময় প্রসেসর একটি হার্ডওয়্যার ত্রুটি জানিয়েছে। আরও ছোট অফসেট দিয়ে চেষ্টা করুন।',
+    'The kernel log cannot be read, so processor errors are not checked.': 'কার্নেল লগ পড়া যাচ্ছে না, তাই প্রসেসরের ত্রুটি যাচাই করা হচ্ছে না।',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'BIOS-এ কোরগুলোর আলাদা আলাদা Curve Optimizer মান আছে। Boreas সেগুলো পুনরুদ্ধার করতে পারে না, তাই অপরিবর্তিত রাখে।',
+    'Peak {peak} MHz': 'শীর্ষ {peak} MHz',
+    'Click to type a value': 'মান লিখতে ক্লিক করুন',
 }

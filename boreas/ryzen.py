@@ -12,6 +12,7 @@ from __future__ import annotations
 import errno
 import os
 import struct
+import subprocess
 import threading
 from dataclasses import dataclass
 
@@ -375,20 +376,34 @@ class BridgeSmu:
         status, _ = self.send(OP_SET_CO_ALL, value, latch=False)
         self._tuning_status(status, "the Curve Optimizer offset")
 
-    def reset_co(self) -> None:
-        """The Curve Optimizer offset back to 0. It goes through the PSMU, so an MP1 fault that
+    def reset_co(self, value: int = 0) -> None:
+        """The Curve Optimizer offset back to the firmware's own value. It goes through the PSMU, so an MP1 fault that
         latched the bridge does not stop it; the opt-in is still required."""
-        status, _ = self.send(OP_SET_CO_ALL, 0, latch=False, past_latch=True)
+        if type(value) is not int or not CO_MIN <= value <= CO_MAX:
+            raise ValueError(f"Curve Optimizer offset must be {CO_MIN}..{CO_MAX}")
+        status, _ = self.send(OP_SET_CO_ALL, value, latch=False, past_latch=True)
         self._tuning_status(status, "the Curve Optimizer offset")
 
     def get_co(self, ccd: int, core: int) -> int | None:
-        """The offset one core slot reports, or None when the slot does not answer (fused off)."""
+        """The offset one core slot reports, or None when the slot does not answer (fused off). Any other
+        reply is a failed read (SmuError): it says nothing about the slot."""
         if type(ccd) is not int or type(core) is not int or not 0 <= ccd <= 1 or not 0 <= core <= 7:
             raise ValueError("ccd must be 0..1 and core 0..7")
         status, result = self.send(OP_GET_CO, (ccd << 28) | (core << 20), latch=False)
-        if status != OK:
+        if status == FAILED:
             return None
+        self._tuning_status(status, "the Curve Optimizer offset")
         return result - (1 << 32) if result & 0x80000000 else result
+
+
+def ryzenadj_pid() -> int | None:
+    """The process of a running ryzenadj.service, 0 when there is none, None when systemd does not say."""
+    try:
+        r = subprocess.run(["systemctl", "show", "-p", "MainPID", "--value", "ryzenadj.service"],
+                           capture_output=True, text=True, timeout=2)
+        return int(r.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 if __name__ == "__main__":

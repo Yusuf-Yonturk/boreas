@@ -18,6 +18,7 @@ from .widgets import ValueSlider, card, hline
 
 WARNING = ("These values are written to the processor itself and are lost at restart. "
            "Wrong values can freeze or restart the system. Continue?")
+LOG_UNREADABLE = "The kernel log cannot be read, so processor errors are not checked."
 MODULE_OLD = "The running boreas_smu module is older than this Boreas. Restart the computer; if this stays, update boreas-smu-dkms or run install.sh again"
 CO_WARNING = ("Lowering the voltage too far makes the system freeze. "
               "If that happens, Boreas pauses CPU tuning at the next start.")
@@ -47,6 +48,7 @@ class TuningCard(QWidget):
         self._page_dirty = dirty
         self._mode = mode
         self._loading = False
+        self.co_unasked = False  # an offset waits for the question until Apply
         self.co_confirmed = False  # asked once per session before the first offset below 0
         self.state: dict = {}
         self.call_error = ""       # the last refused request, shown until the next one goes through
@@ -109,6 +111,8 @@ class TuningCard(QWidget):
                               "under load. Lower it a little at a time and test with a heavy load.")))
         self.readback_text = _hint()
         col.addWidget(self.readback_text)
+        self.log_text = _hint(_(LOG_UNREADABLE))
+        col.addWidget(self.log_text)
         vl.addWidget(self.co_box)
 
         buttons = QHBoxLayout()
@@ -165,7 +169,8 @@ class TuningCard(QWidget):
         self.readback_text.setText(
             _("Read back from the CPU: {values}").format(values=" / ".join(str(v) for v in rb.values())) if rb else "")
         self.readback_text.setVisible(bool(rb))
-        error = tr_msg(t.get("error") or "") or self.call_error
+        self.log_text.setVisible(bool(co.get("log_unreadable")))
+        error = tr_msg(t.get("error") or t.get("warning") or "") or self.call_error
         self.error_text.setText(error)
         self.error_text.setVisible(bool(error) and not old)
 
@@ -185,6 +190,7 @@ class TuningCard(QWidget):
                 s.slider.setValue(v if isinstance(v, int) else s.slider.minimum())
             co = entry.get("co_all")
             self.co.slider.setValue(co if isinstance(co, int) else CO_MAX)
+            self.co_unasked = False
         finally:
             self._loading = False
 
@@ -208,7 +214,17 @@ class TuningCard(QWidget):
     def _co_changed(self, value):
         if self._loading:
             return
-        if value < CO_MAX and not self.co_confirmed:
+        if self.co.value.leaving:
+            # typed, then a click somewhere else: a question in the middle of that click would swallow it
+            self.co_unasked = True
+        elif not self.confirm_offset():
+            return
+        self._page_dirty()
+
+    def confirm_offset(self) -> bool:
+        """The warning before the first offset; "No" puts the default back."""
+        self.co_unasked = False
+        if self.co.slider.value() < CO_MAX and not self.co_confirmed:
             r = QMessageBox.question(self, _("Undervolt (Curve Optimizer)"), _(CO_WARNING),
                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if r != QMessageBox.Yes:
@@ -217,9 +233,9 @@ class TuningCard(QWidget):
                     self.co.slider.setValue(CO_MAX)
                 finally:
                     self._loading = False
-                return
+                return False
             self.co_confirmed = True
-        self._page_dirty()
+        return True
 
     # ---- requests ----
 

@@ -40,7 +40,7 @@ from .theme_picker import ThemePicker
 from .tray import TempTrayIcons
 from .themes import THEMES
 from .updates import UpdatesWindow
-from .widgets import (Segmented, link_button, Switch, ValueSlider, card, fan_icon, footer_bar, hint, hline, refit_text_widths,
+from .widgets import (Segmented, link_button, Switch, TypedValue, ValueSlider, card, fan_icon, footer_bar, hint, hline, refit_text_widths,
                       row, scroll_page, theme_icon)
 
 GPU_LABELS = [("eco", "Eco"), ("standard", "Standard"), ("optimized", "Optimized"), ("smart", "Smart"),
@@ -494,6 +494,7 @@ class MainWindow(QWidget, KeyboardLighting):
         self.charge.setSingleStep(5)
         self.charge.setPageStep(5)
         self.charge.sliderReleased.connect(self.set_charge)
+        self.charge_row.value.typed.connect(self.set_charge)
         self.charge.actionTriggered.connect(lambda a: self._slider_action(a, self.set_charge))
         lay.addWidget(self.charge_row)
         self._build_charge_presets(lay)
@@ -1603,7 +1604,8 @@ class MainWindow(QWidget, KeyboardLighting):
         self.screen_brightness.setFixedSize(u(KBD_COLUMN_WIDTH) - u(48), max(u(28), 22))  # do not clip the handle
         self.screen_brightness.setRange(brightness.MIN_PERCENT, 100)
         self.screen_brightness.setPageStep(10)
-        self.screen_brightness_value = QLabel()
+        self.screen_brightness.setAccessibleName(_("Brightness"))
+        self.screen_brightness_value = TypedValue(self.screen_brightness, "%")
         self.screen_brightness_value.setObjectName("dim")
         self.screen_brightness_value.setFixedWidth(u(40))
         self.screen_brightness_value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)

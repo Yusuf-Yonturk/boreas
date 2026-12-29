@@ -12,11 +12,11 @@ os.environ["BOREAS_NO_UPDATE_CHECK"] = "1"
 os.environ.setdefault("XDG_CONFIG_HOME", tempfile.mkdtemp(prefix="boreas-config-"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from PySide6.QtCore import QByteArray, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtCore import QByteArray, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QFont, QFontMetrics, QMouseEvent, QWheelEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from boreas import i18n  # noqa: E402
+from boreas import i18n, prefs  # noqa: E402
 try:
     from .test_gpu_engine import CardwireIsolation
 except ImportError:
@@ -146,6 +146,61 @@ class TestMonitorWindow(CardwireIsolation):
         self.assertFalse(mw.legend["fan_cpu"].isHidden())
         self.assertEqual(len(mw.history["cpu_temp"]), 1)
 
+    def test_the_peak_is_the_highest_core_of_the_last_five_minutes(self):
+        mw = self.open()
+        t = 1000.0
+        for at, cores in ((0, [[0, 5300], [1, 1400]]), (100, [[0, 2000], [1, 4900]]), (200, [[0, 1500]])):
+            mw.add_sample(sample(core_mhz=cores), t + at)
+        self.assertTrue(mw.core_info.text().endswith("Tepe 5300 MHz"), mw.core_info.text())
+        mw.toggle("core_0")  # hidden in the graph, still counted
+        self.assertTrue(mw.core_info.text().endswith("Tepe 5300 MHz"))
+        mw.add_sample(sample(core_mhz=[[0, 1500], [1, 1400]]), t + 350)  # the 5300 is older than 5 minutes
+        self.assertTrue(mw.core_info.text().endswith("Tepe 4900 MHz"))
+
+    def test_ccd_temperatures_in_the_header_of_the_temperature_card(self):
+        mw = self.open()
+        self.answer()  # a service or a CPU without them
+        self.assertEqual(mw.temp_info.text(), "")
+        mw.add_sample(sample(ccd_temps=[[1, 88], [2, 89]]), mw.last_t + 1)
+        self.assertEqual(mw.temp_info.text(), "CCD1 88°C · CCD2 89°C")
+        with patch.object(prefs, "TEMP_UNIT", "f"):
+            mw.render()
+            self.assertEqual(mw.temp_info.text(), "CCD1 190°F · CCD2 192°F")
+        for junk in (None, 5, [None, [1], ["1", 2]]):
+            mw.add_sample(sample(ccd_temps=junk), mw.last_t + 1)
+            self.assertEqual(mw.temp_info.text(), "")
+
+    def test_core_clocks_get_one_line_per_core(self):
+        mw = self.open()
+        self.answer()  # a service from before core_mhz
+        self.assertTrue(mw.core_card.isHidden())
+        mw.add_sample(sample(core_mhz=[[0, 5120], [1, 1400], [10, 1480]]), mw.last_t + 1)
+        self.assertFalse(mw.core_card.isHidden())
+        self.assertEqual([k for k, _c in mw.core_graph.shown()], ["core_0", "core_1", "core_10"])
+        self.assertIn("CPU0", mw.legend["core_0"].text())
+        self.assertIn("5120", mw.legend["core_0"].text())
+        self.assertEqual(mw.core_info.text(), "En yüksek 5120 MHz, ortalama 2590 MHz · Tepe 5120 MHz")
+        self.assertEqual(mw.core_graph.top(), 6000)
+        mw.grab()
+        # a click hides one core, and a new window remembers it
+        mw.toggle("core_1")
+        self.assertEqual([k for k, _c in mw.core_graph.shown()], ["core_0", "core_10"])
+        self.assertEqual(M.MonitorWindow(self.w).hidden, {"core_1"})
+
+    def test_a_core_switched_off_and_a_core_switched_on(self):
+        mw = self.open()
+        mw.add_sample(sample(core_mhz=[[0, 3000], [4, 3000]]), 1.0)
+        mw.add_sample(sample(core_mhz=[[0, 3000], [2, 2000]]), 2.0)
+        self.assertEqual([k for k, _c in mw.core_graph.series], ["core_0", "core_2", "core_4"])
+        self.assertEqual(list(mw.history["core_4"]), [(1.0, 3000), (2.0, None)])
+        self.assertIn(">-<", mw.legend["core_4"].text())
+        self.assertEqual(list(mw.history["core_2"]), [(2.0, 2000)])
+
+    def test_core_clocks_survive_junk(self):
+        self.assertEqual(M.extract_cores({"core_mhz": "x"}), {})
+        self.assertEqual(M.extract_cores({"core_mhz": [1, [1], ["a", 2], [-1, 5], [2, None], [3, 900]]}),
+                         {"core_3": 900})
+
     def test_history_keeps_five_minutes(self):
         mw = self.open()
         for i in range(M.HISTORY + 50):
@@ -246,6 +301,80 @@ class TestMonitorWindow(CardwireIsolation):
         runs = M.line_runs(mw.history["cpu_temp"], mw.last_t)
         self.assertEqual([[t for t, _v in r] for r in runs], [[0.0, 1.0, 2.0], [30.0, 31.0]])
 
+    def wheel(self, graph, y=0, x=0, at=0.5, modifiers=Qt.NoModifier):
+        a = graph._area()
+        pos = QPointF(a.right() - at * a.width(), a.center().y())
+        qa.sendEvent(graph, QWheelEvent(pos, graph.mapToGlobal(pos), QPoint(), QPoint(x, y), Qt.NoButton,
+                                        modifiers, Qt.NoScrollPhase, False))
+
+    def filled(self):
+        mw = self.open()
+        for i in range(300):
+            mw.add_sample(sample(core_mhz=[[0, 3000]]), 1000.0 + i)
+        return mw
+
+    def test_a_live_zoom_shows_now_and_moves_on(self):
+        mw = self.filled()
+        self.assertEqual(mw.span_text.text(), "Son 5 dakika")
+        self.wheel(mw.graphs[0], y=360, at=0.6)  # wherever the pointer is
+        self.assertEqual((round(mw.span), mw.behind), (154, 0))
+        mw.add_sample(sample(), 1310.0)
+        self.assertEqual(mw.behind, 0)
+        self.assertEqual(mw.span_text.text(), "-2:34 / 0:00")
+
+    def test_a_paused_zoom_keeps_the_moment_under_the_pointer(self):
+        mw = self.filled()
+        mw.pause_btn.click()
+        under = 0.4 * mw.span
+        self.wheel(mw.graphs[0], y=120, at=0.4)
+        self.assertAlmostEqual(mw.span, 240)
+        self.assertAlmostEqual(mw.behind + 0.4 * mw.span, under)
+        self.assertEqual(mw.span_text.text(), "-4:24 / -0:24")
+        for _i in range(40):
+            self.wheel(mw.core_graph, y=120, at=0.4)
+        self.assertEqual(mw.span, M.MIN_SPAN_S)
+        self.assertAlmostEqual(mw.behind + 0.4 * mw.span, under)
+        mw.grab()
+        mw.pause_btn.click()  # goes on: now again, still zoomed
+        self.assertEqual((mw.span, mw.behind), (M.MIN_SPAN_S, 0))
+        mw.pause_btn.click()
+        for _i in range(40):
+            self.wheel(mw.graphs[0], y=-120, at=0.9)
+        self.assertEqual((mw.span, mw.behind), (M.SPAN_S, 0))
+        self.assertEqual(mw.span_text.text(), "Son 5 dakika")
+
+    def test_sideways_and_shift_move_the_zoomed_part_and_a_double_click_shows_all(self):
+        mw = self.filled()
+        g = mw.graphs[0]
+        self.wheel(g, x=120)
+        self.assertEqual(mw.behind, 0)  # everything is shown: nowhere to go
+        for _i in range(20):
+            self.wheel(g, y=120)
+        self.wheel(g, x=120)
+        self.assertAlmostEqual(mw.behind, 1.5)
+        self.wheel(g, y=120, modifiers=Qt.ShiftModifier)
+        self.assertAlmostEqual(mw.behind, 3)
+        mw.add_sample(sample(), mw.last_t + 20)
+        self.assertAlmostEqual(mw.behind, 3)  # moves on with the samples
+        self.wheel(g, x=99999)
+        self.assertEqual(mw.behind, M.SPAN_S - mw.span)
+        self.wheel(g, x=-99999)
+        self.assertEqual(mw.behind, 0)
+        g.mouseDoubleClickEvent(None)
+        self.assertEqual(mw.span, M.SPAN_S)
+
+    def test_zoom_without_a_sample(self):
+        mw = self.open()
+        self.wheel(mw.graphs[0], y=120)
+        self.assertEqual((mw.span, mw.behind), (240, 0))
+        mw.grab()
+
+    def test_the_axis_labels_have_room(self):
+        font = QFont(self.w.font())
+        font.setPixelSize(M.fs(12, 11))
+        for text in ("22.5 W", "112.5 W", "100%", "212°"):
+            self.assertLessEqual(QFontMetrics(font).horizontalAdvance(text), M.u(M.LEFT - 4), text)
+
     def test_line_runs(self):
         g = M.GAP_S
         # a step of exactly GAP_S still joins, a longer one and a missing value break the line
@@ -263,6 +392,7 @@ class TestMonitorWindow(CardwireIsolation):
         self.assertEqual(M.scale_top("watts", 12), 30)
         self.assertEqual(M.scale_top("watts", 81), 90)
         self.assertEqual(M.scale_top("percent", 3), 100)
+        self.assertEqual((M.scale_top("mhz", 1400), M.scale_top("mhz", 5120)), (4000, 6000))
         self.assertEqual((M.scale_bottom("temp"), M.scale_top("temp", 50)), (20, 100))
         self.assertEqual(M.scale_top("temp", 103), 120)
 

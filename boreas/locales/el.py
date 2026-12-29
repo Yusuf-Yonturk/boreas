@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'Αυτόματα ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Από ποια προρύθμιση της ASUS (Αθόρυβη, Ισορροπημένη, Επιδόσεις) ξεκινά αυτή η λειτουργία. Οι αρχικές ρυθμίσεις ανεμιστήρων και ισχύος προέρχονται από αυτή και οι δικές σας γράφονται από πάνω. Συνήθως αφήστε το Αυτόματα.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Πόσο γρήγορα επιταχύνει ο επεξεργαστής υπό φορτίο. Οι επιλογές ταχύτητας είναι πιο άμεσες αλλά ζεσταίνουν περισσότερο· οι επιλογές μπαταρίας μένουν πιο δροσερές και διαρκούν περισσότερο. Σύμφωνα με το CPU Boost: ακολουθεί την επιλογή του CPU Boost· το Μέγιστο είναι το ταχύτερο, τα Αποδοτικό και Απενεργοποιημένο καταναλώνουν τη λιγότερη μπαταρία.',
+    'CPU core clocks': 'Συχνότητες πυρήνων CPU',
+    'Highest {top} MHz, average {avg} MHz': 'Μέγιστη {top} MHz, μέση {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'Ο επεξεργαστής ανέφερε σφάλμα υλικού ενώ ήταν ενεργή η μείωση τάσης. Δοκιμάστε μικρότερη μετατόπιση.',
+    'The kernel log cannot be read, so processor errors are not checked.': 'Δεν είναι δυνατή η ανάγνωση του αρχείου καταγραφής του πυρήνα Linux, οπότε τα σφάλματα του επεξεργαστή δεν ελέγχονται.',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'Οι πυρήνες έχουν ξεχωριστές τιμές του Curve Optimizer στο BIOS. Το Boreas δεν μπορεί να τις επαναφέρει, οπότε τις αφήνει αμετάβλητες.',
+    'Peak {peak} MHz': 'Αιχμή {peak} MHz',
+    'Click to type a value': 'Κάντε κλικ για να πληκτρολογήσετε τιμή',
 }

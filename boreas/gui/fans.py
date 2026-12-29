@@ -228,6 +228,9 @@ class LevelSlider(ValueSlider):
         fm = self.value.fontMetrics()
         return max(u(60), max(fm.horizontalAdvance(_(t)) for t in self.LEVELS) + 2)
 
+    def words(self) -> list[tuple[int, str]]:
+        return [(i, _(t)) for i, t in enumerate(self.LEVELS, 1)]
+
     def _show(self, v):
         self.value.setText(_(self.LEVELS[max(1, min(len(self.LEVELS), v)) - 1]))
 
@@ -888,6 +891,8 @@ class FansWindow(QWidget):
             self.result.setText(tr_msg(str(r)))
             return
         self.loaded_mode = self.mode_id
+        for s in self.findChildren(ValueSlider):
+            s.value.cancel()  # a number typed for the mode before
         self._loading = True
         try:
             self.entry = r["mode"]
@@ -1048,6 +1053,10 @@ class FansWindow(QWidget):
             # this mode's values again; the reply fills the page or shows why it cannot.
             self._select_mode(self.mode_id)
             return
+        tuning_card = getattr(self, "tuning_card", None)
+        if (tuning_card is not None and tuning_card.co_unasked and tuning_card.data().get("co_all") is not None
+                and not tuning_card.confirm_offset()):
+            return
         power = getattr(self, "_power_ac", None)
         if power is None:
             power = {key: {n: s.slider.value() for n, s in self.sliders.items() if n in labels}
@@ -1082,7 +1091,6 @@ class FansWindow(QWidget):
         if self.cpu_cores is not None:
             v = self.cpu_cores.slider.value()
             data["cpu_cores"] = v if v < self.cpu_cores.slider.maximum() else None
-        tuning_card = getattr(self, "tuning_card", None)
         if tuning_card is not None:
             data.update(tuning_card.data())
         gpu_panel = getattr(self, "gpu_panel", None)

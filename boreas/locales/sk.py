@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Z ktorej predvoľby ASUS (Tichý, Vyvážený, Výkon) tento režim vychádza. Východiskové nastavenia ventilátorov a výkonu pochádzajú z nej a vaše nastavenia sa zapíšu navrch. Zvyčajne nechajte Auto.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Ako rýchlo procesor zrýchli pri záťaži. Voľby smerom k rýchlosti reagujú plynulejšie, ale viac hrejú; voľby smerom k batérii sú chladnejšie a vydržia dlhšie. Podľa CPU Boost: riadi sa voľbou CPU Boost; Max je najrýchlejší, Úsporný a Zakázané spotrebujú najmenej batérie.',
+    'CPU core clocks': 'Takty jadier CPU',
+    'Highest {top} MHz, average {avg} MHz': 'Najvyšší {top} MHz, priemer {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'Procesor ohlásil hardvérovú chybu, keď bolo zapnuté zníženie napätia. Skúste menší posun.',
+    'The kernel log cannot be read, so processor errors are not checked.': 'Záznam jadra Linuxu sa nedá prečítať, preto sa chyby procesora nekontrolujú.',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'Jadrá majú v BIOSe samostatné hodnoty Curve Optimizer. Boreas ich nedokáže obnoviť, preto ich necháva nezmenené.',
+    'Peak {peak} MHz': 'Špička {peak} MHz',
+    'Click to type a value': 'Kliknutím zadáte hodnotu',
 }

@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Mistä ASUS-esiasetuksesta (Hiljainen, Tasapainoinen, Suorituskyky) tämä tila lähtee. Tuulettimien ja tehon lähtöasetukset tulevat siitä, ja omat asetuksesi kirjoitetaan päälle. Jätä yleensä asetukseen Auto.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Kuinka nopeasti suoritin kiihdyttää kuormassa. Nopeuden puolen valinnat ovat sulavampia mutta kuumempia; akun puolen valinnat pysyvät viileämpinä ja kestävät pidempään. CPU Boostin mukaan: noudattaa CPU Boostin valintaa; Maksimi on nopein, Energiatehokas ja Ei käytössä kuluttavat vähiten akkua.',
+    'CPU core clocks': 'Suoritinytimien kellotaajuudet',
+    'Highest {top} MHz, average {avg} MHz': 'Korkein {top} MHz, keskiarvo {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'Suoritin ilmoitti laitteistovirheestä alijännityksen ollessa päällä. Kokeile pienempää siirtymää.',
+    'The kernel log cannot be read, so processor errors are not checked.': 'Linux-ytimen lokia ei voi lukea, joten suorittimen virheitä ei tarkisteta.',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'Ytimillä on BIOSissa erilliset Curve Optimizer -arvot. Boreas ei voi palauttaa niitä, joten se jättää ne ennalleen.',
+    'Peak {peak} MHz': 'Huippu {peak} MHz',
+    'Click to type a value': 'Kirjoita arvo napsauttamalla',
 }

@@ -1,6 +1,7 @@
 """CPU tuning: the Tuner's write order, boot guard, re-sends and the stored values (fake bridge)."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -50,14 +51,14 @@ class FakeBridge:
             raise self.fail["co"]
         self.co = value
 
-    def reset_co(self):
-        # the offset back to 0 through the PSMU: an MP1 latch (available() False) does not stop it
+    def reset_co(self, value=0):
+        # the offset back through the PSMU: an MP1 latch (available() False) does not stop it
         self._note()
-        self.calls.append(("co", 0))
+        self.calls.append(("co", value))
         for key in ("reset", "co"):
             if key in self.fail:
                 raise self.fail[key]
-        self.co = 0
+        self.co = value
 
     def get_co(self, ccd, core):
         self.calls.append(("get", ccd, core))
@@ -78,10 +79,17 @@ class Base(unittest.TestCase):
         p = patch.object(tuning.time, "monotonic", side_effect=lambda: self.now[0])
         p.start()
         self.addCleanup(p.stop)
+        self.slept = [50.0]
+        p = patch.object(tuning.time, "clock_gettime", side_effect=lambda _clock: self.now[0] + self.slept[0])
+        p.start()
+        self.addCleanup(p.stop)
         self.boot = ["boot-a"]
         p2 = patch.object(tuning.Tuner, "boot_id", side_effect=lambda: self.boot[0])
         p2.start()
         self.addCleanup(p2.stop)
+        p = patch.object(tuning.KernelLog, "open", return_value=False)  # never the host's log
+        p.start()
+        self.addCleanup(p.stop)
         self.bridge = FakeBridge(self)
         self.t = self.tuner()
 
@@ -180,6 +188,114 @@ class TestCurveOptimizer(Base):
         self.t.apply({}, None, True)
         self.assertEqual(self.bridge.writes(), [])
 
+    def test_the_firmware_offset_comes_back(self):
+        for how in ("mode", "off", "stop", "restarted service"):
+            with self.subTest(how=how):
+                self.bridge.co = -5  # set in the BIOS
+                self.t = self.tuner()
+                self.t.apply({}, -20, True)
+                self.assertEqual(self.t.status(True)["co"]["before"], -5)
+                if how == "restarted service":
+                    self.t = self.tuner()
+                self.bridge.calls.clear()
+                if how == "off":
+                    self.t.release()
+                elif how == "stop":
+                    self.t.shutdown()
+                else:
+                    self.t.apply({}, None, True)
+                self.assertEqual(self.bridge.writes(), [("co", -5)])
+                self.assertEqual(self.t.error, "")
+                self.assertFalse(os.path.exists(os.path.join(self.dir, tuning.HELD)))
+
+    def test_the_firmware_offset_is_on_the_disk_before_it_is_overwritten(self):
+        self.bridge.co = -5
+        seen = []
+
+        def write(value):
+            with open(os.path.join(self.dir, tuning.HELD)) as f:
+                seen.append(json.load(f)["before"])
+        self.bridge.set_co_all = write
+        self.t.apply({}, -20, True)
+        self.assertEqual(seen, [-5])
+
+    def test_firmware_offsets_that_cannot_be_put_back_are_left_alone(self):
+        for answers in ({(0, 0): -5, (1, 0): -8}, {(0, 0): 7, (1, 0): 7}):  # per CCD; outside the range
+            with self.subTest(answers=answers):
+                self.t = self.tuner()
+                self.bridge.readback = answers
+                self.bridge.calls.clear()
+                self.t.apply({"stapm_w": 70}, -20, True)
+                self.now[0] += tuning.RESEND_AFTER[0]
+                self.t.tick()
+                self.assertEqual(self.bridge.writes(), [("limit", "stapm_w", 70)] * 2)  # the limits still count
+                self.assertEqual(self.t.error, tuning.CO_PER_CORE)
+                self.assertIsNone(self.t.co_before)
+                self.assertTrue(any("before the first write" in e for e in self.t.drain_events()))
+                self.t.release()
+                self.assertNotIn("co", [c[0] for c in self.bridge.writes()])
+
+    def test_a_failed_read_of_the_firmware_offset_never_loses_it(self):
+        real = self.bridge.get_co
+        for fails, first in ((1, [("co", -20)]), (99, [])):  # a short lock of the BIOS; a longer one
+            with self.subTest(fails=fails):
+                self.t = self.tuner()
+                self.bridge.co = -5
+                self.bridge.calls.clear()
+                left = [fails]
+
+                def get_co(ccd, core):
+                    if (ccd, core) == (1, 0) and left[0]:
+                        left[0] -= 1
+                        raise ryzen.SmuBusy("busy")
+                    return real(ccd, core)
+                self.bridge.get_co = get_co
+                self.t.apply({}, -20, True)
+                self.assertEqual(self.bridge.writes(), first)
+                self.assertEqual("busy" in self.t.error, not first)
+                left[0] = 0
+                self.now[0] += tuning.RESEND_AFTER[0]
+                self.t.tick()  # tries again
+                self.assertEqual((self.t.error, self.t.co_applied, self.t.co_before), ("", -20, -5))
+                self.t.release()
+                self.assertEqual(self.bridge.co, -5)
+
+    def test_an_offset_nothing_is_known_about_goes_back_to_zero(self):
+        self.bridge.get_co = lambda ccd, core: None
+        self.t.apply({}, -20, True)
+        self.bridge.calls.clear()
+        self.t.release()
+        self.assertEqual(self.bridge.writes(), [("co", 0)])
+
+    def test_an_offset_that_stays_keeps_the_firmware_value(self):
+        self.bridge.co = -5
+        self.t.apply({}, -20, True)
+        self.bridge.readback = {(0, 0): -20, (1, 0): -20}  # the reset does nothing
+        self.t.apply({}, None, True)
+        self.assertEqual((self.t.error, self.t.co_applied, self.t.co_before), (tuning.CO_NOT_TAKEN, -20, -5))
+        self.bridge.readback = {}
+        self.t.apply({}, None, True)
+        self.assertEqual((self.t.error, self.t.co_applied, self.bridge.co), ("", None, -5))
+
+    def test_a_resend_does_not_forget_an_offset_that_stayed(self):
+        self.bridge.co = -5
+        self.t.apply({"stapm_w": 70}, -20, True)
+        self.bridge.readback = {(0, 0): -20, (1, 0): -20}  # the reset does nothing
+        self.t.apply({"stapm_w": 70}, None, True)
+        self.now[0] += tuning.RESEND_AFTER[0]
+        self.t.tick()  # the limit keeps the re-sends going
+        self.assertEqual((self.t.error, self.t.co_applied, self.t.co_before), (tuning.CO_NOT_TAKEN, -20, -5))
+        self.bridge.readback = {}
+        self.t.apply({"stapm_w": 70}, None, True)
+        self.assertEqual((self.t.error, self.t.co_applied, self.bridge.co), ("", None, -5))
+
+    def test_a_mailbox_that_stopped_answering_is_not_asked_again(self):
+        gone = ryzen.SmuUnsupported("The CPU did not take the Curve Optimizer offset")
+        with patch.object(self.bridge, "get_co", side_effect=gone) as get:
+            self.t.apply({}, -20, True)
+        get.assert_called_once()
+        self.assertEqual(self.t.error, f"Could not apply CPU tuning: {gone}")
+
     def test_a_restarted_service_still_puts_the_offset_back(self):
         self.t.apply({}, -20, True)
         restarted = self.tuner()  # same boot: what the SMU holds is read from the state file
@@ -222,7 +338,280 @@ class TestCurveOptimizer(Base):
         self.assertIn("did not take", self.t.error)
 
 
+HW = "[Hardware Error]: "
+# as drivers/edac/mce_amd.c prints them, and as mce/core.c does without that driver
+DECODED = [HW + "Corrected error, no action required.",
+           HW + "CPU:5 (19:61:2) MC5_STATUS[-|CE|MiscV|AddrV|-|-|SyndV|-|-|-]: 0x982000000002080b",
+           HW + "Error Addr: 0x0000000000000000",
+           HW + "IPID: 0x000500b000000000, Syndrome: 0x000000004d000000",
+           HW + "Execution Unit Ext. Error Code: 0"]
+RAW = ["mce: " + HW + "CPU 7: Machine Check: 0 Bank 1: bea0000000000108",
+       "mce: " + HW + "TSC 0 ADDR 1ffffc0 SYND 4d000000 IPID 100b000000000 "]
+
+
+class TestCoreErrors(Base):
+    def test_only_core_units_count(self):
+        def found(lines):
+            return tuning.CoreErrors().feed(lines)
+        self.assertEqual(found(DECODED + RAW), ["5", "7"])
+        for ipid in ("0x0000009600050f00",   # memory controller
+                     "0x0002002e00000000",   # data fabric
+                     "0x0001000100000000",   # SMU
+                     "0x000700b000000000"):  # L3
+            self.assertEqual(found([DECODED[1], HW + f"IPID: {ipid}, Syndrome: 0x0"]), [], ipid)
+        self.assertEqual(found(DECODED[:3]), [])  # no unit named: not blamed on the core
+        self.assertEqual(found(["usb 1-1: CPU:5 IPID: 0x000500b000000000"]), [])
+
+    def test_a_record_may_arrive_in_two_reads(self):
+        c = tuning.CoreErrors()
+        self.assertEqual((c.feed(DECODED[:2]), c.feed(DECODED[2:])), ([], ["5"]))
+
+    def test_the_log_gives_only_kernel_messages(self):
+        records = [b"3,10,500,-;first\n SUBSYSTEM=x\n", BrokenPipeError(), b"11,11,501,-;from a program\n",
+                   b"4,12,502,c;second; with a semicolon\n", BlockingIOError(), OSError(5, "io")]
+
+        def read(_fd, _n):
+            r = records.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+        log = tuning.KernelLog()
+        self.assertIsNone(log.read())  # not open
+        log.fd = os.open(os.devnull, os.O_RDONLY)
+        with patch.object(tuning.os, "read", read):
+            self.assertEqual(log.read(), ["first", "second; with a semicolon"])
+            self.assertIsNone(log.read())
+        self.assertIsNone(log.fd)
+
+    def watch(self, *reads):
+        """The kernel log answers one entry per tick."""
+        self.t.log.open = lambda end=True: setattr(self.t.log, "fd", 1) or True
+        self.t.log.close = lambda: None
+        self.t.log.read = iter(reads).__next__
+
+    def test_an_error_with_an_offset_warns_and_changes_nothing(self):
+        self.watch([], DECODED, [])
+        self.t.apply({"stapm_w": 70}, -20, True)
+        self.t.tick()
+        self.assertEqual(self.t.status(True)["warning"], "")
+        self.bridge.calls.clear()
+        self.t.tick()
+        self.t.tick()
+        st = self.t.status(True)
+        self.assertEqual((st["warning"], st["error"], st["co"]["errors"], st["co"]["applied"]),
+                         (tuning.CORE_ERROR, "", 1, -20))
+        self.assertEqual(self.bridge.writes(), [])
+        self.assertTrue(any("CPU 5" in e for e in self.t.drain_events()))
+        self.t.apply({"stapm_w": 70}, -20, True)
+        self.assertEqual(self.t.status(True)["warning"], tuning.CORE_ERROR)  # the same offset
+        self.t.apply({"stapm_w": 70}, None, True)
+        self.assertEqual(self.t.status(True)["warning"], tuning.CORE_ERROR)  # another mode; the daemon says when it is over
+        self.t.release()
+        self.assertEqual(self.t.status(True)["warning"], "")
+
+    def test_without_an_offset_the_log_is_not_read(self):
+        self.t.log.open = self.t.log.read = lambda **k: self.fail("read")
+        self.t.apply({"stapm_w": 70}, None, True)
+        self.t.tick()
+        self.assertFalse(self.t.status(True)["co"]["log_unreadable"])
+
+    def test_an_unreadable_log_is_said(self):
+        for reads in ((), (None,)):  # it cannot be opened; it stops answering
+            with self.subTest(reads=reads):
+                self.t = self.tuner()
+                if reads:
+                    self.watch(*reads)
+                else:
+                    self.t.log.open = lambda end=True: False
+                self.t.apply({}, -20, True)
+                self.t.tick()
+                self.assertTrue(self.t.status(True)["co"]["log_unreadable"])
+                self.assertEqual(self.t.status(True)["warning"], "")
+                self.t.log.open = lambda end=True: False
+                self.t.log.fd = None  # a log that fails is closed
+                for _ in range(5):
+                    self.now[0] += tuning.RESEND_PERIOD
+                    self.t.tick()
+                self.assertEqual(len([e for e in self.t.drain_events() if "kernel log" in e]), 1)  # once
+
+    def test_the_log_is_read_from_its_end_or_its_start(self):
+        path = os.path.join(self.dir, "kmsg")
+        with open(path, "w") as f:
+            f.write("3,1,5,-;old\n")
+        patch.stopall()
+        with patch.object(tuning.hw, "p", return_value=path):
+            log = tuning.KernelLog()
+            self.addCleanup(log.close)
+            self.assertTrue(log.open())
+            self.assertEqual(log.read(), [])
+            self.assertTrue(log.open(end=False))
+            self.assertEqual(log.read(), ["old"])
+            with open(path, "w") as f:
+                f.write("3,1,5,-;" + DECODED[1] + "\n")
+            with patch.object(tuning.CoreErrors, "feed", side_effect=list):
+                self.assertEqual(tuning.last_boot_errors("ab", None), [DECODED[1]])  # what this boot logged
+
+    def test_a_crash_with_an_offset_is_remembered_a_clean_stop_is_not(self):
+        self.now[0] = 777.0
+        self.t.apply({}, -20, True)
+        self.now[0] += 5
+        self.t.apply({}, -20, True)  # the same offset: the time stays
+        self.now[0] += tuning.STABLE_SECONDS
+        self.t.tick()  # past the guard: only the held file knows
+        self.assertIsNone(self.tuner().crashed)  # the same boot
+        self.boot[0] = "boot-b"
+        self.assertEqual(self.tuner().crashed, ("boot-a", -20, 777.0))
+        self.assertIsNone(self.tuner().crashed)
+        self.t = self.tuner()
+        self.t.apply({}, -20, True)
+        self.t.shutdown()
+        self.boot[0] = "boot-c"
+        self.assertIsNone(self.tuner().crashed)
+
+    def test_the_last_boot_is_read_from_the_journal(self):
+        def journal(at, cpu):
+            return [f"[{at:12.6f}] host kernel: {line}".replace("CPU:5", f"CPU:{cpu}") for line in DECODED]
+        text = "\n".join(journal(0.9, 3) + journal(777.4, 5) + journal(12345.6, 7))  # 3: the crash before
+        out = subprocess.CompletedProcess([], 0, stdout=text, stderr="")
+        with patch.object(tuning.KernelLog, "open", return_value=False), \
+                patch.object(tuning.subprocess, "run", return_value=out) as run:
+            self.assertEqual(tuning.last_boot_errors("ab-cd", 777.5), ["5", "7"])
+            self.assertEqual(run.call_args.args[0][-4:], ["-o", "short-monotonic", "-b", "abcd"])
+            run.reset_mock()
+            self.assertEqual(tuning.last_boot_errors("ab-cd", None), [])  # may be from the crash before
+            run.assert_not_called()
+        with patch.object(tuning.KernelLog, "open", return_value=False), \
+                patch.object(tuning.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertEqual(tuning.last_boot_errors("ab-cd", 777.5), [])
+
+
 class TestBootGuard(Base):
+    def test_an_offset_written_late_is_guarded_from_then_on(self):
+        busy = [True]
+        real = self.bridge.get_co
+
+        def get_co(ccd, core):
+            if busy[0]:
+                raise ryzen.SmuBusy("busy")
+            return real(ccd, core)
+        self.bridge.get_co = get_co
+        self.t.apply({"stapm_w": 70}, -20, True)
+        while self.now[0] < 1000 + 2 * tuning.STABLE_SECONDS:
+            self.now[0] += 5
+            self.t.tick()
+        self.assertTrue(self.t.stable)  # the limit alone
+        busy[0] = False
+        self.now[0] += tuning.RESEND_PERIOD
+        self.t.tick()
+        self.assertEqual((self.bridge.writes()[-1], self.bridge.guard_seen[-1]), (("co", -20), True))
+        self.assertEqual((self.t.stable, self.t.co_readback), (False, {"ccd0": -20, "ccd1": -20}))
+        self.boot[0] = "boot-b"
+        self.assertTrue(self.tuner().suspended)
+
+    def test_values_that_were_away_have_to_prove_themselves_again(self):
+        for limits, co in (({}, -20), ({"stapm_w": 70}, None), ({"stapm_w": 70}, -20)):
+            with self.subTest(limits=limits, co=co):
+                self.boot[0] += "x"
+                self.t = self.tuner()
+                self.t.resume()
+                self.t.apply(limits, co, True)
+                self.now[0] += 10
+                self.t.apply({}, None, True)
+                self.now[0] += tuning.STABLE_SECONDS
+                self.t.tick()  # the time ran out without the values
+                self.bridge.guard_seen.clear()
+                self.t.apply(limits, co, True)
+                self.assertEqual((set(self.bridge.guard_seen), self.t.stable), ({True}, False))
+                self.boot[0] += "y"
+                self.assertTrue(self.tuner().suspended)
+
+    def test_a_refused_value_is_not_stable(self):
+        for key, limits, co in (("co", {}, -20), ("stapm_w", {"stapm_w": 70}, None)):
+            with self.subTest(key=key):
+                self.boot[0] += "x"
+                self.t = self.tuner()
+                self.bridge.fail[key] = ryzen.SmuBusy("busy")
+                self.t.apply(limits, co, True)
+                for _ in range(300):
+                    self.now[0] += 1
+                    self.t.tick()
+                self.assertFalse(self.t.stable)
+                self.bridge.fail.clear()
+                self.bridge.guard_seen.clear()
+                self.now[0] += tuning.RESEND_PERIOD
+                self.t.tick()
+                self.assertEqual((self.bridge.guard_seen, self.t.stable, self.t.error), ([True], False, ""))
+                self.t.shutdown()
+
+    def test_a_value_refused_for_good_does_not_keep_the_guard(self):
+        for key, limits, co in (("co", {"stapm_w": 60}, -20), ("tdc_a", {"stapm_w": 60, "tdc_a": 90}, None),
+                                ("co", {}, -20), ("stapm_w", {"stapm_w": 60}, None)):
+            with self.subTest(key=key, limits=limits):
+                self.boot[0] += "x"
+                self.t = self.tuner()
+                self.bridge.fail = {key: ryzen.SmuRejected("no")}
+                self.t.apply(limits, co, True)
+                self.assertEqual(os.path.exists(self.pending()), len(limits) + (co is not None) > 1)
+                for _ in range(400):
+                    self.now[0] += 1
+                    self.t.tick()
+                self.assertFalse(os.path.exists(self.pending()))
+                self.assertIn("no", self.t.error)
+                self.assertTrue(all(self.bridge.guard_seen[-1:]))  # each try was guarded
+                self.boot[0] += "y"
+                self.assertFalse(self.tuner().suspended)
+
+    def test_a_refusal_after_a_restart_keeps_the_guard_of_what_is_held(self):
+        self.t.apply({"stapm_w": 60}, -20, True)
+        self.bridge.fail["reset"] = ryzen.SmuBusy("busy")
+        self.t.shutdown()  # the offset stays on the CPU
+        self.t = self.tuner()
+        self.bridge.fail = {"stapm_w": ryzen.SmuBusy("busy")}
+        self.t.apply({"stapm_w": 60}, -20, True)
+        self.assertTrue(os.path.exists(self.pending()))
+        for _ in range(int(tuning.STABLE_SECONDS) + 60):
+            self.now[0] += 1
+            self.t.tick()
+        self.assertFalse(os.path.exists(self.pending()))  # and still not for ever
+
+    def test_a_mode_without_an_undervolt_gets_none_when_the_bridge_is_off(self):
+        self.t.apply({"stapm_w": 60}, -20, True)
+        self.bridge.up = False  # the ceiling's mailbox stopped answering
+        self.t.apply({}, None, True)
+        self.assertEqual((self.bridge.co, self.t.co_applied, self.t.active), (0, None, False))
+
+    def test_tuning_off_says_when_the_offset_stayed(self):
+        self.t.apply({}, -20, True)
+        self.bridge.readback = {(0, 0): -20, (1, 0): -20}  # the reset does nothing
+        self.t.release()
+        self.assertEqual((self.t.error, self.t.co_applied), (tuning.CO_NOT_TAKEN, -20))
+        self.assertTrue(os.path.exists(self.pending()))
+
+    def test_a_failed_reset_is_tried_again(self):
+        for enabled in (True, False):  # a mode without tuning; tuning switched off
+            with self.subTest(enabled=enabled):
+                self.t.apply({}, -20, True)
+                self.bridge.fail["reset"] = ryzen.SmuBusy("busy")
+                self.t.apply({}, None, enabled)
+                self.assertEqual((self.bridge.co, self.t.active), (-20, True))
+                self.assertTrue(os.path.exists(self.pending()))  # still on: a freeze pauses the next start
+                self.bridge.fail.clear()
+                self.now[0] += tuning.RESEND_AFTER[0]
+                self.t.tick()
+                self.assertEqual((self.bridge.co, self.t.co_applied, self.t.error), (0, None, ""))
+                self.assertEqual((self.t.active, self.t.resend_at), (False, []))
+                self.assertFalse(os.path.exists(self.pending()))
+
+    def test_an_offset_that_is_not_written_is_not_in_the_guard(self):
+        self.bridge.readback = {(0, 0): -5, (1, 0): -8}  # CO_PER_CORE
+        self.t.apply({}, -20, True)
+        self.assertFalse(os.path.exists(self.pending()))
+        self.t.apply({"stapm_w": 70}, -20, True)
+        with open(self.pending()) as f:
+            self.assertIsNone(json.load(f)["co"])
+        self.boot[0] = "boot-b"
+        self.assertIsNone(self.tuner().crashed)
+
     def test_stable_after_120_seconds(self):
         self.t.apply({"stapm_w": 70}, -10, True)
         self.assertTrue(os.path.exists(self.pending()))
@@ -233,6 +622,54 @@ class TestBootGuard(Base):
         self.t.tick()
         self.assertFalse(os.path.exists(self.pending()))
         self.assertTrue(self.t.status(True)["co"]["stable"])
+
+    def stable_then_sleep(self):
+        self.t.apply({"stapm_w": 70}, -10, True)
+        self.now[0] += tuning.STABLE_SECONDS
+        self.t.tick()
+        self.assertFalse(os.path.exists(self.pending()))
+        self.slept[0] += 3600
+        self.bridge.guard_seen.clear()
+
+    def test_the_first_write_after_a_sleep_is_guarded_again(self):
+        for path in ("resend", "reapply"):
+            with self.subTest(path=path):
+                self.t = self.tuner()
+                self.stable_then_sleep()
+                if path == "resend":
+                    self.now[0] += tuning.RESEND_PERIOD
+                    self.t.tick()
+                else:
+                    self.t.apply({"stapm_w": 70}, -10, True)
+                self.assertTrue(self.bridge.guard_seen and all(self.bridge.guard_seen))
+                self.assertFalse(self.t.stable)
+                self.now[0] += tuning.STABLE_SECONDS
+                self.t.tick()
+                self.assertFalse(os.path.exists(self.pending()))
+
+    def test_a_freeze_after_a_sleep_pauses_the_next_boot(self):
+        self.stable_then_sleep()
+        self.t.apply({"stapm_w": 70}, -10, True)
+        self.boot[0] = "boot-b"
+        self.assertEqual(self.tuner().suspended, tuning.SUSPENDED)
+
+    def test_without_a_guard_file_nothing_is_written_after_a_sleep(self):
+        self.stable_then_sleep()
+        self.now[0] += tuning.RESEND_PERIOD
+        with patch.object(self.t, "_write", side_effect=OSError("disk full")):
+            self.t.tick()
+        self.assertEqual(self.bridge.guard_seen, [])
+        self.assertIn("disk full", self.t.error)
+        self.now[0] += tuning.RESEND_PERIOD
+        self.t.tick()
+        self.assertEqual((self.t.error, all(self.bridge.guard_seen)), ("", True))
+
+    def test_resends_without_a_sleep_do_not_arm_again(self):
+        self.stable_then_sleep()
+        self.slept[0] -= 3600
+        self.now[0] += tuning.RESEND_PERIOD
+        self.t.tick()
+        self.assertEqual(set(self.bridge.guard_seen), {False})
 
     def test_clean_stop_removes_the_guard_and_the_offset(self):
         self.t.apply({"stapm_w": 70}, -10, True)

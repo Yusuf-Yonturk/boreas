@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'Auto ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'Hvilken ASUS-forindstilling (Lydløs, Balanceret, Ydelse) denne tilstand starter fra. Startindstillingerne for blæsere og strøm kommer derfra, og dine indstillinger skrives ovenpå. Lad den normalt stå på Auto.',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'Hvor hurtigt processoren speeder op under belastning. Hastighedsvalgene føles hurtigere men bliver varmere; batterivalgene er køligere og holder længere. Følg CPU Boost: følger valget under CPU Boost; Maks er hurtigst, Effektiv og Deaktiveret bruger mindst batteri.',
+    'CPU core clocks': 'CPU-kernernes clockfrekvenser',
+    'Highest {top} MHz, average {avg} MHz': 'Højeste {top} MHz, gennemsnit {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'Processoren rapporterede en hardwarefejl, mens undervolt var slået til. Prøv et mindre offset.',
+    'The kernel log cannot be read, so processor errors are not checked.': 'Kernel-loggen kan ikke læses, så processorfejl kontrolleres ikke.',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': "Kernerne har separate Curve Optimizer-værdier i BIOS'en. Boreas kan ikke gendanne dem og lader dem derfor være uændrede.",
+    'Peak {peak} MHz': 'Spids {peak} MHz',
+    'Click to type a value': 'Klik for at skrive en værdi',
 }

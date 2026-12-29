@@ -792,4 +792,11 @@ T = {
     'Automatic ({profile})': 'อัตโนมัติ ({profile})',
     'Which ASUS preset (Silent, Balanced, Performance) this mode starts from. The starting fan and power settings come from it, and your settings are written on top. Usually leave it on Automatic.': 'โหมดนี้เริ่มจากค่าที่ตั้งไว้ของ ASUS แบบใด (เงียบ, สมดุล, ประสิทธิภาพ) ค่าเริ่มต้นของพัดลมและพลังงานมาจากตรงนั้น แล้วค่าของคุณจะเขียนทับด้านบน โดยปกติให้คงไว้ที่ อัตโนมัติ',
     'How quickly the processor speeds up under load. The speed options feel snappier but run hotter; the battery options run cooler and last longer. Follow CPU Boost: follows the CPU Boost choice; Max is the fastest, Efficient and Disabled use the least battery.': 'โปรเซสเซอร์เร่งความเร็วเร็วแค่ไหนเมื่อมีภาระงาน ตัวเลือกด้านความเร็วลื่นกว่าแต่ร้อนกว่า ตัวเลือกด้านแบตเตอรี่เย็นกว่าและใช้งานได้นานกว่า ตาม CPU Boost: ตามตัวเลือก CPU Boost; สูงสุด เร็วที่สุด ประหยัด และ ปิดใช้งาน ใช้แบตเตอรี่น้อยที่สุด',
+    'CPU core clocks': 'ความเร็วคล็อกของคอร์ CPU',
+    'Highest {top} MHz, average {avg} MHz': 'สูงสุด {top} MHz เฉลี่ย {avg} MHz',
+    'The processor reported a hardware error while the undervolt was on. Try a smaller offset.': 'โปรเซสเซอร์รายงานข้อผิดพลาดของฮาร์ดแวร์ขณะเปิดการลดแรงดันไฟ โปรดลองใช้ออฟเซ็ตที่น้อยลง',
+    'The kernel log cannot be read, so processor errors are not checked.': 'ไม่สามารถอ่านบันทึกของเคอร์เนลได้ จึงไม่มีการตรวจสอบข้อผิดพลาดของโปรเซสเซอร์',
+    'The cores have separate Curve Optimizer values in the BIOS. Boreas cannot restore them, so it leaves them unchanged.': 'แต่ละคอร์มีค่า Curve Optimizer ใน BIOS แยกกัน Boreas ไม่สามารถคืนค่าเหล่านี้ได้ จึงปล่อยไว้โดยไม่เปลี่ยนแปลง',
+    'Peak {peak} MHz': 'พีค {peak} MHz',
+    'Click to type a value': 'คลิกเพื่อพิมพ์ค่า',
 }

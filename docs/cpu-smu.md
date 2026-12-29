@@ -382,8 +382,13 @@ How it is written:
   one included) fails that write only and never latches the bridge. A transport fault (`ETIMEDOUT`,
   `EIO`) on the MP1 mailbox (a power limit) latches it as before, since the ceiling shares that
   mailbox; on the PSMU it does not (above).
-- Turning tuning off writes the offset back to 0 and writes the profile. A clean service stop writes
-  the offset back to 0 (it is written again at the next start). Limits stay until the restart: a
+- Before the first offset, Boreas reads what every core slot reports and keeps it in the held file
+  below. When all of them agree, that value goes back when the offset is removed, tuning is turned off
+  or the service stops (0 when nothing could be read). When they differ, or are outside -30..0, no
+  offset is written: `SET_CO_ALL` could not put them back. A read that fails also
+  leaves the offset out until the next re-send.
+- Turning tuning off puts the firmware's offset back and writes the profile. A clean service stop puts
+  the offset back too (Boreas's own is written again at the next start). Limits stay until the restart: a
   stop, an uninstall or `BOREAS_SMU=0` does not write the profile. The held file below keeps them
   (and the values listed as "may stay until restart") across a service restart in the same boot.
 
@@ -391,9 +396,15 @@ Boot guard. Before the first write of a new set of values Boreas leaves
 `/var/lib/boreas/cpu-tuning-pending` (boot id, values), synced to the disk. It is removed after
 120 s, or at a clean stop. If the service finds it at start with another boot id, the computer
 stopped while those values were on: CPU tuning is paused, nothing is written, and the card offers
-"Turn on again". `/var/lib/boreas/cpu-tuning-held.json` keeps what the SMU holds in this boot, so a
-restarted service still puts a removed offset back to 0. It is written only when those values change,
+"Turn on again". After a sleep the guard is left again before the first write. `/var/lib/boreas/cpu-tuning-held.json` keeps what the SMU holds in this boot, so a
+restarted service still puts the firmware's offset back. It is written only when those values change,
 not at every re-send.
+
+Core errors. While an offset is on, Boreas reads new messages from `/dev/kmsg` once a second and warns
+when a CPU core reports a machine check (`MCA_IPID` hardware id `0xB0`: load/store, fetch, decode,
+execution, FP or L2). Memory, fabric, L3 and SMU errors are not counted. After a start that follows a
+stop with an offset on, it also looks through the start of the new kernel log and the previous boot's
+journal. It only warns; the offset stays. No warning is not proof of a stable offset.
 
 Not measured yet (needs the user's approval on the machine): the module's first `GET_CAPS` and CO
 probe, `GET_CO` on all 8 slots of both CCDs, `SET_CO_ALL -5` with read-back, a stress test

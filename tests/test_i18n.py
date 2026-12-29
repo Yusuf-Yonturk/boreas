@@ -22,7 +22,8 @@ def gui_sources() -> set:
               "boreas/gui/lighting.py", "boreas/gui/settings.py", "boreas/gui/ontop.py", "boreas/gui/tray.py",
               "boreas/gui/ambient.py", "boreas/i18n.py",
               "boreas/gui/dictation.py", "boreas/gui/gpu_users.py", "boreas/gui/monitor.py",
-              "boreas/gui/sysinfo.py", "boreas/gui/diagnostics.py", "boreas/gui/updates.py", "boreas/gui/tuning.py"):
+              "boreas/gui/sysinfo.py", "boreas/gui/diagnostics.py", "boreas/gui/updates.py", "boreas/gui/tuning.py",
+              "boreas/gui/widgets.py"):
         with open(os.path.join(ROOT, f), encoding="utf-8") as fh:
             tree = ast.parse(fh.read())
         for n in ast.walk(tree):
@@ -39,7 +40,9 @@ def gui_sources() -> set:
     for d in (F.TITLES, F.PPT_LABELS, F.NV_LABELS, M.LABELS, M.CARD_TITLES, M.GPU_REASONS):
         keys |= set(d.values())
     from boreas.gui import tuning as TU
-    keys |= set(TU.LIMIT_LABELS.values()) | {TU.WARNING, TU.CO_WARNING, TU.MODULE_OLD}
+    keys |= set(TU.LIMIT_LABELS.values()) | {TU.WARNING, TU.CO_WARNING, TU.MODULE_OLD, TU.LOG_UNREADABLE}
+    from boreas import tuning
+    keys |= {tuning.CORE_ERROR, tuning.CO_PER_CORE, tuning.CO_NOT_TAKEN, tuning.SUSPENDED}
     keys |= {"charging", "discharging", "full", "not charging", "Saved", "Not saved", "Applying…"}
     from boreas.gui import gpu_users as U
     keys |= set(U.REASONS.values()) | {"Owned by another user"}

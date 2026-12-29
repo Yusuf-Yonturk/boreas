@@ -1052,6 +1052,9 @@ class TestSmuTuningBridge(unittest.TestCase):
         self.assertEqual(self.calls[-1], (ryzen.OP_GET_CO, (1 << 28) | (3 << 20), 0))
         self.responses[ryzen.OP_GET_CO] = (ryzen.FAILED, 0)
         self.assertIsNone(self.bridge.get_co(0, 7))  # a fused-off slot answers "failed"
+        self.responses[ryzen.OP_GET_CO] = (ryzen.BUSY, 0)
+        with self.assertRaises(ryzen.SmuError):
+            self.bridge.get_co(0, 7)  # says nothing about the slot
         self.assertEqual(self.bridge.error, "")
 
     def test_old_module_does_not_latch_the_ceiling(self):
@@ -1130,6 +1133,13 @@ class TestSmuTuningBridge(unittest.TestCase):
             self.bridge.set_co_all(-20)  # a new offset is still refused
         self.bridge.reset_co()
         self.assertEqual(self.calls[-1], (ryzen.OP_SET_CO_ALL, 0, 0))
+        self.bridge.reset_co(-5)  # the firmware's own offset
+        self.assertEqual(self.calls[-1], (ryzen.OP_SET_CO_ALL, 0xFFFFFFFB, 0))
+        n = len(self.calls)
+        for value in (1, -31, True):
+            with self.assertRaises(ValueError):
+                self.bridge.reset_co(value)
+        self.assertEqual(len(self.calls), n)
         self.assertIn("timed out", self.bridge.error)  # still latched for everything else
         os.unlink(self.opt_in)
         with self.assertRaises(ryzen.SmuError):

@@ -201,6 +201,10 @@ class Base(CardwireIsolation):
         except FileNotFoundError:
             pass
         daemon.time.sleep = lambda s: None  # skip the waits
+        patcher = patch.object(daemon.ryzen, "ryzenadj_pid", return_value=0)  # never the host's service
+        self.ryzenadj_patch = patcher
+        self.ryzenadj = patcher.start()
+        self.addCleanup(patcher.stop)
 
 
 class TestCardwireHermetic(Base):
@@ -2096,8 +2100,8 @@ class _TuningBridge:
         self.calls.append(("co", value))
         self.co = value
 
-    def reset_co(self):
-        self.set_co_all(0)
+    def reset_co(self, value=0):
+        self.set_co_all(value)
 
     def get_co(self, ccd, core):
         return self.co if core == 0 else None
@@ -2141,6 +2145,213 @@ class TestTuningDaemon(Base):
             self.assertNotIn("error", d.handle(req))
             profile.assert_not_called()  # the limit alone is written again
         self.assertEqual(self.bridge.calls, [("limit", "stapm_w", 70)])
+
+    def test_a_running_ryzenadj_is_reported_once(self):
+        d = self._daemon()
+        d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"smu_limits": {"stapm_w": 70}}})
+        d.notice = ""
+        self.ryzenadj.return_value = 42
+        d.check_ryzenadj()
+        self.assertIn("ryzenadj is also writing the CPU limit (pid 42)", d.notice)
+        d.handle({"cmd": "clear_notice"})
+        d.check_ryzenadj()
+        self.assertEqual(d.notice, "")  # dismissed: not again for the same process
+        self.ryzenadj.return_value = None  # systemd did not answer
+        d.check_ryzenadj()
+        self.ryzenadj.return_value = 42
+        d.check_ryzenadj()
+        self.assertEqual(d.notice, "")
+        self.ryzenadj.return_value = 43
+        d.notice = "another"
+        d.check_ryzenadj()
+        self.assertEqual(d.notice, "another")
+        d.notice = ""
+        d.check_ryzenadj()
+        self.assertIn("pid 43", d.notice)
+        self.ryzenadj.return_value = 0
+        d.check_ryzenadj()
+        self.assertEqual(d.notice, "")
+
+    def test_ryzenadj_is_not_looked_for_when_boreas_writes_no_limit(self):
+        d = self._daemon(tuning_on=False)
+        self.ryzenadj.reset_mock()
+        d.check_ryzenadj()
+        d.cfg["cpu_tuning"] = True  # on, but this mode has no limit; then an offset only
+        d.check_ryzenadj()
+        d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"co_all": -10}})
+        d.check_ryzenadj()
+        self.ryzenadj.assert_not_called()
+        d.cfg.mode(d.cfg["mode"])["cpu_temp"] = 80
+        d.check_ryzenadj()
+        self.ryzenadj.assert_called_once()
+
+    def test_a_core_error_becomes_one_notice(self):
+        from boreas import tuning
+        d = self._daemon()
+        d.cfg.mode(hw.TURBO)["co_all"] = -20
+        d.notice = ""
+        d.tuner.core_error(["5"], -20)
+        d.log_tuning_events()
+        self.assertEqual(d.notice, tuning.CORE_ERROR)
+        d.notice = ""  # dismissed
+        d.tuner.core_error(["5"], -20)
+        d.log_tuning_events()
+        self.assertEqual((d.notice, d.status()["tuning"]["co"]["errors"]), ("", 2))
+
+    def test_the_core_error_notice_goes_with_another_offset(self):
+        from boreas import tuning
+        d = self._daemon()
+
+        def edit(co):
+            d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"co_all": co}})
+        edit(-20)
+        d.tuner.core_error(["5"], -20)
+        d.log_tuning_events()
+        self.assertEqual(d.notice, tuning.CORE_ERROR)
+        edit(-10)
+        self.assertEqual((d.notice, d.status()["tuning"]["warning"]), ("", ""))
+
+    def test_a_mode_change_does_not_hide_the_core_error(self):
+        from boreas import tuning
+        d = self._daemon()
+        d.cfg["mode_ac"], d.cfg["mode_battery"] = hw.TURBO, hw.BALANCED
+        d.cfg.mode(hw.TURBO)["co_all"] = -20
+        for other in (None, -10):  # what the mode on battery has
+            d.cfg.mode(hw.BALANCED)["co_all"] = other
+            d.apply_mode(hw.TURBO)
+            d.tuning_warned, d.notice = frozenset(), ""
+            d.tuner.core_error(["5"], -20)
+            d.log_tuning_events()
+            for mode in (hw.BALANCED, hw.TURBO):
+                d.apply_mode(mode)
+                self.assertEqual((d.notice, d.status()["tuning"]["warning"]), (tuning.CORE_ERROR, tuning.CORE_ERROR))
+            d.handle({"cmd": "clear_notice"})
+            d.apply_mode(hw.BALANCED)
+            d.apply_mode(hw.TURBO)
+            self.assertEqual((d.notice, d.status()["tuning"]["warning"]), ("", tuning.CORE_ERROR))  # dismissed
+
+    def test_a_smaller_offset_that_fails_too_is_reported(self):
+        from boreas import tuning
+        d = self._daemon()
+        for mode in (hw.TURBO, hw.BALANCED):
+            d.cfg.mode(mode)["co_all"] = -30
+        d.tuner.core_error(["5"], -30)
+        d.log_tuning_events()
+        d.handle({"cmd": "clear_notice"})
+        d.handle({"cmd": "update_mode", "mode": hw.BALANCED, "data": {"co_all": -25}})
+        d.tuner.core_error(["5"], -25)
+        d.log_tuning_events()
+        self.assertEqual(d.notice, tuning.CORE_ERROR)  # though Turbo still has the first one
+        d.handle({"cmd": "update_mode", "mode": hw.BALANCED, "data": {"co_all": None}})
+        d.tick()
+        self.assertEqual(d.status()["tuning"]["warning"], tuning.CORE_ERROR)
+        d.cfg.mode(hw.TURBO)["co_all"] = None  # edited while another mode runs
+        d.tick()
+        self.assertEqual((d.notice, d.status()["tuning"]["warning"]), ("", ""))
+
+    def test_an_offset_left_by_a_busy_bios_goes_after_tuning_is_off(self):
+        d = self._daemon()
+        d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"co_all": -20}})
+        with patch.object(self.bridge, "reset_co", side_effect=ryzen.SmuBusy("busy")):
+            d.handle({"cmd": "tuning_enable", "enabled": False})
+        self.assertEqual(d.tuner.co_applied, -20)
+        d.tuner.resend_at = [0]
+        d.tick()
+        self.assertEqual((d.tuner.co_applied, d.tuner.active), (None, False))
+
+    def test_a_ryzenadj_notice_another_one_replaced_comes_back(self):
+        d = self._daemon()
+        d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"smu_limits": {"stapm_w": 70}}})
+        d.notice = ""
+        self.ryzenadj.return_value = 42
+        d.check_ryzenadj()
+        d.set_notice("another")
+        d.check_ryzenadj()
+        d.handle({"cmd": "clear_notice"})  # closes the other one
+        d.check_ryzenadj()
+        self.assertIn("pid 42", d.notice)
+
+    def test_a_dismissed_ryzenadj_notice_survives_a_mode_without_a_limit(self):
+        d = self._daemon()
+        d.cfg.mode(hw.TURBO)["smu_limits"] = {"stapm_w": 70}
+        self.ryzenadj.return_value = 42
+
+        def there_and_back():
+            for mode in (hw.BALANCED, hw.TURBO):
+                d.apply_mode(mode)
+                d.notice = d.notice if d.notice.startswith("ryzenadj") else ""
+                d.check_ryzenadj()
+        there_and_back()
+        self.assertIn("pid 42", d.notice)
+        there_and_back()
+        self.assertIn("pid 42", d.notice)  # never dismissed: it comes back with the limit
+        d.handle({"cmd": "clear_notice"})
+        there_and_back()
+        self.assertEqual(d.notice, "")
+
+    def test_the_service_starts_both_checks(self):
+        from boreas import tuning
+        tuner = tuning.Tuner.start
+
+        def crashed(t):
+            tuner(t)
+            t.crashed = ("boot-a", -20, 5.0)
+        with patch.object(tuning.Tuner, "start", crashed), \
+                patch.object(daemon.Daemon, "_background") as background:
+            d = daemon.Daemon(config.Config())
+        self.assertIn("check_last_boot", [getattr(c.args[0], "__name__", "") for c in background.call_args_list])
+        for ticks, calls in ((1, 1), (2, 0)):
+            d.ticks = ticks
+            with patch.object(d, "settle_sleep", side_effect=[None, SystemExit]), patch.object(d, "tick"), \
+                    patch.object(d, "check_ryzenadj") as check, self.assertRaises(SystemExit):
+                d.watch()
+            self.assertEqual(check.call_count, calls)
+
+    def test_ryzenadj_pid_reads_systemd(self):
+        self.ryzenadj_patch.stop()
+        self.addCleanup(self.ryzenadj_patch.start)
+        sp = ryzen.subprocess
+
+        def out(text):
+            return sp.CompletedProcess([], 0, stdout=text, stderr="")
+        for answer, pid in ((out("42\n"), 42), (out("0\n"), 0), (sp.TimeoutExpired("systemctl", 2), None),
+                            (FileNotFoundError(), None)):
+            with patch.object(ryzen.subprocess, "run", side_effect=[answer]):
+                self.assertEqual(ryzen.ryzenadj_pid(), pid)
+
+    def test_a_slow_systemd_does_not_hold_the_service_lock(self):
+        d = self._daemon()
+        d.cfg.mode(d.cfg["mode"])["cpu_temp"] = 80
+        free = []
+
+        def slow():
+            def other():
+                free.append(d.lock.acquire(timeout=1))
+                if free[-1]:
+                    d.lock.release()
+            t = threading.Thread(target=other)
+            t.start()
+            t.join()
+            return 0
+        self.ryzenadj.side_effect = slow
+        d.ticks = 0
+        d.tick()  # holds the lock: must not ask systemd
+        d.check_ryzenadj()
+        self.assertEqual(free, [True])
+
+    def test_the_last_boot_is_searched_after_a_crash_with_an_offset(self):
+        from boreas import tuning
+        d = self._daemon()
+        d.notice = ""
+        d.cfg.mode(hw.TURBO)["co_all"] = -20
+        d.tuner.crashed = ("boot-a", -20, 5.0)
+        with patch.object(tuning, "last_boot_errors", return_value=[]):
+            d.check_last_boot()
+        self.assertEqual(d.notice, "")
+        with patch.object(tuning, "last_boot_errors", return_value=["3"]) as search:
+            d.check_last_boot()
+        search.assert_called_once_with("boot-a", 5.0)
+        self.assertEqual(d.notice, tuning.CORE_ERROR)
 
     def test_nothing_wanted_after_a_bridge_fault_is_no_error(self):
         d = self._daemon()
@@ -2260,11 +2471,11 @@ class TestTuningDaemon(Base):
         d = self._daemon()
         st = d.status()["tuning"]
         self.assertEqual(set(st), {"supported", "enabled", "family", "caps", "module_old", "limits", "applied",
-                                   "unrestored", "error", "suspended", "co"})
+                                   "unrestored", "error", "warning", "suspended", "co"})
         self.assertEqual(st["limits"]["stapm_w"], {"min": 30, "max": 130, "unit": "W"})
         self.assertEqual(st["limits"]["ppt_slow_w"], {"min": 65, "max": 130, "unit": "W"})
         self.assertEqual(st["caps"], ["limits", "co"])
-        self.assertEqual(set(st["co"]), {"supported", "probed", "min", "max", "applied", "readback", "stable",
+        self.assertEqual(set(st["co"]), {"supported", "probed", "min", "max", "applied", "before", "errors", "log_unreadable", "readback", "stable",
                                          "pending_seconds"})
 
     def test_shutdown_puts_the_offset_back(self):
