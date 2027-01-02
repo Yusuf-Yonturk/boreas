@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
@@ -367,6 +368,196 @@ class TestNvidiaSmi(MonitorBase):
             with self.subTest(fake=fake), patch.object(monitor.subprocess, "run", fake):
                 self.now += 10
                 self.assertEqual(smp.gpu("ok")["state"], "error")
+
+
+class TestSlowNvidiaSmi(MonitorBase):
+    """nvidia-smi hangs until the test lets it go."""
+
+    def setUp(self):
+        super().setUp()
+        self.gate = threading.Event()
+        self.addCleanup(self.gate.set)
+        answer = smi()
+
+        def slow(*a, **k):
+            self.gate.wait(20)
+            return answer(*a, **k)
+        self.record(slow)
+        p = patch.object(monitor, "GPU_WAIT_S", 0.05)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def finish(self, call):
+        self.gate.set()
+        self.assertTrue(call.done.wait(5))
+
+    def test_the_host_values_do_not_wait(self):
+        s = self.sampler()
+        t = time.monotonic()
+        out = s.sample("ok")
+        self.assertLess(time.monotonic() - t, 2)
+        self.assertEqual(out["cpu_temp"], monitor.cpu_temp())
+        self.assertEqual((out["gpu"]["state"], out["gpu_w"]), ("ok", None))  # asked, no answer yet
+        for _ in range(5):
+            self.now += 1
+            s.sample("ok")
+        self.assertEqual(len(self.ran), 1)  # never a second process next to the slow one
+        self.finish(s.smi)
+
+    def test_a_sleeping_dgpu_or_gpu_false_never_waits_for_it(self):
+        s = self.sampler()
+        s.sample("ok")
+        for state in ("asleep", "skipped"):
+            with patch.object(monitor.SlowCall, "run", side_effect=AssertionError("waited")):
+                self.assertEqual(s.sample(state)["gpu"]["state"], state)
+        self.finish(s.smi)
+
+    def test_a_query_from_before_a_pause_is_not_shown_after_it(self):
+        s = self.sampler()
+        s.sample("ok")
+        s.sample("asleep")
+        self.now += 1
+        self.gate.set()
+        for _ in range(2):  # joins the old query, then its own first reading: both thrown away
+            self.assertIsNone(s.gpu("ok", wait=5)["power_w"])
+        self.now += 2
+        self.assertEqual(s.gpu("ok", wait=5)["power_w"], 2.5)
+        self.assertEqual(len(self.ran), 3)
+
+    def test_one_that_cannot_be_killed_is_an_error_and_recovers(self):
+        s = self.sampler()
+        s.sample("ok")
+        with patch.object(monitor, "NVSMI_STUCK_S", 0):
+            self.now += 10
+            self.assertEqual(s.sample("ok")["gpu"]["state"], "error")
+            self.assertEqual(len(self.ran), 1)
+        self.finish(s.smi)
+        for _ in range(3):  # the readings after a pause are thrown away first
+            self.now += 2
+            out = s.sample("ok")
+        self.assertEqual(out["gpu_w"], 2.5)
+
+    def test_an_error_is_cached_from_its_end(self):
+        s = self.sampler()
+
+        def timeout(*a, **k):
+            self.now += 3
+            raise monitor.subprocess.TimeoutExpired(a[0], 3)
+        self.record(timeout)
+        self.assertEqual(s.gpu("ok", wait=5)["state"], "error")
+        ran = len(self.ran)
+        self.now += 1
+        self.assertEqual(s.gpu("ok", wait=5)["state"], "error")
+        self.assertEqual(len(self.ran), ran)
+
+    def test_status_shows_the_last_temperature_while_a_slow_query_runs(self):
+        d = daemon.Daemon(config.Config())
+        d.gpu_temp_cache = (time.monotonic() - 6, 44)
+        with patch.object(d, "dgpu_awake", return_value=(True, "ok")), \
+                patch.object(daemon.hw, "ac_online", return_value=True):
+            t = time.monotonic()
+            self.assertEqual([d.gpu_temp(), d.gpu_temp()], [44, 44])
+            self.assertLess(time.monotonic() - t, 1)
+            self.assertEqual(len(self.ran), 1)
+            self.finish(d.gpu_temp_call)
+
+    def test_status_does_not_wait_for_one_that_cannot_be_killed(self):
+        d = daemon.Daemon(config.Config())
+        d.gpu_temp_cache = (float("-inf"), None)
+        with patch.object(d, "dgpu_awake", return_value=(True, "ok")), \
+                patch.object(daemon.hw, "ac_online", return_value=True), \
+                patch.object(monitor, "NVSMI_STUCK_S", 0.2):
+            t = time.monotonic()
+            self.assertEqual([d.gpu_temp() for _ in range(3)], [None] * 3)
+            self.assertLess(time.monotonic() - t, 2)
+            self.assertEqual(len(self.ran), 1)
+            self.finish(d.gpu_temp_call)
+
+    def status_daemon(self, cached):
+        d = daemon.Daemon(config.Config())
+        d.gpu_temp_cache = cached
+        self.awake = (True, "ok")
+        full = subprocess.run
+
+        def run(cmd, **k):  # status() asks for the temperature alone
+            out = full(cmd, **k)
+            return Mock(stdout="77\n") if "--query-gpu=temperature.gpu" in cmd else out
+        for p in (patch.object(subprocess, "run", run), patch.object(d, "dgpu_awake", lambda *a: self.awake),
+                  patch.object(daemon.hw, "ac_online", return_value=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        return d
+
+    def test_status_does_not_show_a_query_from_before_the_dgpu_slept(self):
+        d = self.status_daemon((time.monotonic() - 6, 44))
+        self.assertEqual(d.gpu_temp(), 44)  # starts the slow query
+        self.awake = (False, "asleep")
+        self.assertIsNone(d.gpu_temp())
+        self.finish(d.gpu_temp_call)
+        self.assertIsNone(d.gpu_temp())
+
+    def test_status_after_a_wake_waits_for_the_first_value(self):
+        d = self.status_daemon((float("-inf"), None))
+        self.awake = (False, "asleep")
+        self.assertIsNone(d.gpu_temp())
+        d.gpu_temp_cache = (time.monotonic() - 6, None)
+        self.awake = (True, "ok")
+        self.gate.set()
+        self.assertEqual(d.gpu_temp(), 77)
+
+    def test_status_does_not_wait_again_after_a_failed_query(self):
+        d = self.status_daemon((time.monotonic() - 6, None))
+        t = time.monotonic()
+        self.assertIsNone(d.gpu_temp())
+        self.assertLess(time.monotonic() - t, 1)
+        self.finish(d.gpu_temp_call)
+
+    def test_the_last_values_stay_until_a_slow_query_answers(self):
+        s = self.sampler()
+        self.gate.set()
+        for _ in range(2):  # the first reading is thrown away
+            s.gpu("ok", wait=5)
+            self.now += 2
+        self.gate.clear()
+        s._last_smi = self.now + 1  # that query itself took 3 s
+        self.now += 4  # 6 s after its start, 3 s after its answer
+        self.assertEqual(s.gpu("ok", wait=0)["power_w"], 2.5)
+        self.now += 3
+        self.assertIsNone(s.gpu("ok", wait=0)["power_w"])
+        self.finish(s.smi)
+
+    def test_a_one_shot_client_that_joins_an_old_query_still_gets_values(self):
+        s = self.sampler()
+        s.sample("ok")
+        s.sample("asleep")
+        self.now += 1
+        self.gate.set()
+        self.assertEqual(s.sample("ok", fresh=True)["gpu_w"], 2.5)
+
+    def test_the_monitor_starts_no_query_during_the_switch_to_eco(self):
+        d = self.status_daemon((float("-inf"), None))
+        self.gate.set()
+        seen = []
+
+        def set_eco(on):
+            before = len(self.ran)
+            d.monitor_sample()  # the open monitor window asks meanwhile
+            seen.append(len(self.ran) - before)
+        with patch.object(gpu, "set_eco", set_eco), patch.object(d, "monitor_gpu_state", lambda: "ok"):
+            d.apply_gpu_target(gpu.ECO, explicit=True)
+            self.assertEqual(seen, [0])
+            d.monitor_sample()
+            self.assertTrue(d.monitor_sampler.smi.done.wait(5))
+        self.assertEqual(len(self.ran), 1)  # and asks again afterwards
+
+    def test_eco_waits_for_boreas_own_nvidia_smi(self):
+        d = daemon.Daemon(config.Config())
+        d.gpu_temp_call.run(d.read_gpu_temp, 0)
+        running = []
+        with patch.object(gpu, "set_eco", lambda on: running.append(d.gpu_temp_call.done.is_set())):
+            threading.Timer(0.1, self.gate.set).start()
+            d.apply_gpu_target(gpu.ECO, explicit=True)
+        self.assertEqual(running, [True])
 
 
 class TestDaemonMonitor(MonitorBase):

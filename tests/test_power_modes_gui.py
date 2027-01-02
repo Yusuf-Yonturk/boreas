@@ -120,14 +120,14 @@ class TestModeCommandPage(FansBase):
         # a new mode may get id 3 later: it must not inherit the command
         self.assertEqual(json.loads(self.w.settings.values[H.KEY]), {"0": "echo zero"})
 
-    def test_factory_clears_it(self):
+    def test_factory_curve_keeps_it(self):
         self.w.settings.values[H.KEY] = json.dumps({"0": "echo zero"})
         f = self.page()
         f.mode_id = 0
         f._show_entry({"mode": entry()})
         with patch.object(F, "run_async"):
             f._factory()
-        self.assertEqual(f.mode_command.text(), "")
+        self.assertEqual(f.mode_command.text(), "echo zero")
 
     def test_garbage_is_ignored(self):
         for raw in ("[1, 2]", "not json", json.dumps({"0": 5, "1": ["x"], "2": "  "}), 17, None):
@@ -337,8 +337,7 @@ class TestPowerCardSelectors(FansBase):
         f._show_entry({"mode": entry(fw_profile="balanced")})
         with patch.object(F, "run_async"):
             f._factory()
-        self.assertEqual(cb.currentIndex(), 0)
-        self.assertIsNone(self.apply(f)["fw_profile"])
+        self.assertEqual(self.apply(f)["fw_profile"], "balanced")  # the fan button leaves it alone
         # the automatic choice names the profile the mode's base gives
         self.assertEqual(cb.itemText(0), i18n._("Automatic ({profile})").format(profile=i18n._("Balanced")))
         f.mode_id = 1
@@ -364,10 +363,10 @@ class TestPowerCardSelectors(FansBase):
         self.assertEqual(cb.currentData(), "auto")
         f._show_entry({"mode": entry(cpu_governor="performance")})
         self.assertFalse(cb.isEnabled())
+        f._show_entry({"mode": entry(cpu_epp="power")})
         with patch.object(F, "run_async"):
             f._factory()
-        self.assertEqual(cb.currentData(), "auto")
-        self.assertTrue(cb.isEnabled())
+        self.assertEqual(cb.currentData(), "power")  # the fan button leaves it alone
 
     def test_cpu_threads(self):
         f = self.page(cpu_threads={"total": 24, "online": 24, "min": 2})
@@ -383,7 +382,7 @@ class TestPowerCardSelectors(FansBase):
         self.assertEqual(self.apply(f)["cpu_cores"], 4)
         with patch.object(F, "run_async"):
             f._factory()
-        self.assertIsNone(self.apply(f)["cpu_cores"])
+        self.assertEqual(self.apply(f)["cpu_cores"], 4)  # the fan button leaves it alone
 
     def test_row_order(self):
         f = self.page(profile_choices=["quiet", "balanced", "performance"], cpu_epp_choices=["power"],

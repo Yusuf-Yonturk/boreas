@@ -2130,6 +2130,43 @@ class TestTuningDaemon(Base):
         self.assertEqual(st["applied"], {"stapm_w": 70, "ppt_slow_w": 80})
         self.assertEqual((st["co"]["applied"], st["co"]["readback"]), (-10, {"ccd0": -10, "ccd1": -10}))
 
+    def test_a_refused_limit_is_named_and_the_same_apply_retries_it(self):
+        d = self._daemon()
+        d.apply_mode(hw.BALANCED)
+        req = {"cmd": "update_mode", "mode": hw.BALANCED, "data": {"smu_limits": {"stapm_w": 70}}}
+        with patch.object(self.bridge, "set_limit", side_effect=ryzen.SmuError("refused")):
+            self.assertEqual(d.handle(req)["error"], "Could not apply CPU tuning: refused")
+        self.bridge.calls.clear()
+        with patch.object(hw, "set_profile") as profile:
+            self.assertNotIn("error", d.handle(req))
+            profile.assert_not_called()  # the limit alone is written again
+        self.assertEqual(self.bridge.calls, [("limit", "stapm_w", 70)])
+
+    def test_nothing_wanted_after_a_bridge_fault_is_no_error(self):
+        d = self._daemon()
+        d.apply_mode(hw.BALANCED)
+        req = {"cmd": "update_mode", "mode": hw.BALANCED, "data": {"smu_limits": {"stapm_w": 70}}}
+        with patch.object(self.bridge, "set_limit", side_effect=ryzen.SmuError("SMU bridge disabled: x")):
+            self.assertIn("SMU bridge disabled", d.handle(req)["error"])
+        self.bridge.capbits = 0  # as BridgeSmu.caps() answers after the fault
+        self.assertIn("error", d.handle(req))
+        self.assertNotIn("error", d.handle({**req, "data": {"smu_limits": {}, "co_all": None}}))
+
+    def test_an_undervolt_that_stays_after_the_reset_is_named(self):
+        d = self._daemon()
+        d.apply_mode(hw.BALANCED)
+
+        def edit(co):
+            return d.handle({"cmd": "update_mode", "mode": hw.BALANCED, "data": {"co_all": co}})
+        self.assertNotIn("error", edit(-10))
+        with patch.object(self.bridge, "get_co", lambda ccd, core: -10):
+            for _ in range(2):  # the same Apply again tries again
+                self.bridge.calls.clear()
+                self.assertIn("Curve Optimizer", edit(None)["error"])
+                self.assertEqual(self.bridge.calls, [("co", 0)])
+        self.assertNotIn("error", edit(None))
+        self.assertIsNone(d.tuner.co_applied)
+
     def test_removing_a_limit_rewrites_the_profile(self):
         d = self._daemon()
         d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": {"smu_limits": {"stapm_w": 70, "tdc_a": 100}}})
@@ -3485,6 +3522,113 @@ class TestDaemon(Base):
                 self.assertIsNone(d.cfg.mode(0)["battery"])
                 self.assertFalse(d.cfg.mode(0)["power_apply"])
                 apply.assert_not_called()
+
+    CURVE = [30, 40, 50, 60, 70, 80, 90, 100, 10, 20, 30, 40, 50, 60, 70, 80]
+
+    def _edit(self, d, **data):
+        return d.handle({"cmd": "update_mode", "mode": d.cfg["mode"], "data": data})
+
+    def test_apply_again_after_a_refused_profile_write_writes_the_mode(self):
+        d = self.make()
+        edit = {"fans_apply": True, "fan_cpu": self.CURVE}
+        with patch.object(daemon.hw, "set_profile", side_effect=OSError(errno.EBUSY, "busy")), \
+                patch.object(daemon.fans, "write_curve") as write:
+            for _ in range(2):  # the second one has nothing new to store, and still must not answer "saved"
+                with self.assertRaises(OSError):
+                    self._edit(d, **edit)
+            write.assert_not_called()
+        with patch.object(daemon.fans, "write_curve") as write:
+            self.assertNotIn("error", self._edit(d, **edit))
+            write.assert_called_once_with("cpu", self.CURVE)
+        with patch.object(d, "apply_mode") as apply:
+            self._edit(d, **edit)  # complete now: an Apply without a change leaves the profile alone
+            apply.assert_not_called()
+
+    def test_apply_names_a_refused_write_and_the_next_one_retries(self):
+        d = self.make()
+        edit = {"fans_apply": True, "fan_cpu": self.CURVE}
+        with patch.object(daemon.fans, "write_curve", side_effect=OSError(5, "Input/output error")):
+            for _ in range(2):
+                self.assertIn("Could not write the cpu fan curve", self._edit(d, **edit)["error"])
+        self.assertEqual(d.cfg.mode(d.cfg["mode"])["fan_cpu"], self.CURVE)  # stored all the same
+        with patch.object(daemon.fans, "write_curve") as write:
+            self.assertNotIn("error", self._edit(d, **edit))
+            write.assert_called_once_with("cpu", self.CURVE)
+
+    def test_a_refused_power_limit_is_named_too(self):
+        d = self.make()
+        edit = {"power_apply": True, "ppt": {"ppt_pl1_spl": 60}}
+        with patch.object(daemon.hw, "set_attr", side_effect=OSError(5, "Input/output error")):
+            self.assertIn("Could not write ppt_pl1_spl", self._edit(d, **edit)["error"])
+        self.assertNotIn("error", self._edit(d, **edit))
+        self.assertEqual(get(f"{ARM}/ppt_pl1_spl/current_value"), "60")
+
+    def test_a_part_that_is_always_refused_does_not_reset_the_profile_on_other_edits(self):
+        d = self.make()
+        with patch.object(daemon.fans, "write_curve", side_effect=OSError(5, "Input/output error")):
+            self._edit(d, fans_apply=True, fan_cpu=self.CURVE)
+            with patch.object(d, "apply_mode") as apply:
+                r = self._edit(d, cpu_boost="disabled", fans_apply=True, fan_cpu=self.CURVE)
+                apply.assert_not_called()
+            self.assertIn("fan curve", r["error"])  # and the page still does not say "saved"
+
+    def test_a_refused_switch_says_nothing_about_the_running_mode(self):
+        d = self.make()
+        other = hw.TURBO if d.cfg["mode"] != hw.TURBO else hw.SILENT
+        with patch.object(daemon.hw, "set_profile", side_effect=OSError(errno.EBUSY, "busy")), \
+                self.assertRaises(OSError):
+            d.apply_mode(other)
+        self.assertEqual(d.apply_errors, {})
+
+    def test_a_refused_temperature_target_is_named(self):
+        d = self.make()
+        with patch.object(d.cpu, "start", lambda *a, **k: setattr(d.cpu, "error", "x")):
+            self.assertEqual(self._edit(d, cpu_temp=80)["error"], "Could not apply the CPU temperature limit: x")
+
+    def test_a_refused_profile_is_not_blamed_on_the_mode_fn_f5_switched_to(self):
+        d = self.make()
+        d.apply_mode(hw.BALANCED)
+        with patch.object(daemon.hw, "set_profile", side_effect=OSError(errno.EBUSY, "busy")), \
+                self.assertRaises(OSError):
+            self._edit(d, fans_apply=True, fan_cpu=self.CURVE)
+        self.assertEqual(list(d.apply_errors), ["profile"])
+        put(R + hw.PLATFORM_PROFILE, "performance")
+        d.last_ac = hw.ac_online()
+        d.tick()
+        self.assertEqual(d.cfg["mode"], hw.TURBO)
+        self.assertNotIn("error", self._edit(d, cpu_boost="disabled"))
+
+    def test_a_limit_the_periodic_check_wrote_is_no_longer_refused(self):
+        d = self.make()
+        d.apply_mode(d.cfg["mode"])
+        fields = {"power_apply": True, "ppt": {"ppt_pl1_spl": 60}}
+        with patch.object(hw, "set_attr", side_effect=OSError(errno.EBUSY, "busy")):
+            self.assertIn("ppt_pl1_spl", self._edit(d, **fields)["error"])
+        self.assertGreater(d.reapply_limits(), 0)
+        self.assertNotIn("error", self._edit(d, cpu_boost="disabled", **fields))
+
+    def test_a_refused_switch_keeps_the_temperature_error_of_the_running_mode(self):
+        d = self.make()
+        d.apply_mode(hw.BALANCED)
+        with patch.object(daemon.thermal.Controller, "attributes", staticmethod(lambda: {})):
+            error = self._edit(d, cpu_temp=80)["error"]
+            self.assertIn("temperature", error)
+            with patch.object(daemon.hw, "set_profile", side_effect=OSError(errno.EBUSY, "busy")), \
+                    self.assertRaises(OSError):
+                d.set_mode(hw.TURBO)
+            self.assertEqual(self._edit(d, cpu_boost="disabled", cpu_temp=80).get("error"), error)
+
+    def test_a_curve_read_does_not_hide_a_refused_profile(self):
+        d = self.make()
+        with patch.object(daemon.hw, "set_profile", side_effect=OSError(errno.EBUSY, "busy")), \
+                self.assertRaises(OSError):
+            self._edit(d, fans_apply=True, fan_cpu=self.CURVE)
+        d.apply_mode(d.cfg["mode"], write_profile=False)
+        with patch.object(d, "apply_mode") as apply:
+            self._edit(d, name="Renamed")
+            apply.assert_not_called()
+            self._edit(d, fans_apply=True, fan_cpu=self.CURVE)
+            apply.assert_called_once()
 
     def test_update_only_battery_limits_on_ac_saves_without_applying(self):
         d = self.make()
@@ -8106,6 +8250,15 @@ class TestGameRulesInService(GameDaemon):
         self.assertIn("@path:/opt/Game/bin", [b["match"] for b in config.Config()["game_profiles"]])
         d.handle({"cmd": "game_unbind", "match": "@any"})
         self.assertNotIn("@any", [b["match"] for b in config.Config()["game_profiles"]])
+
+
+class TestClientUpdateMode(unittest.TestCase):
+    def test_a_refused_write_is_an_error_for_the_shell(self):
+        for reply, code in (({"mode": {}}, 0), ({"mode": {}, "error": "Could not write x"}, 1)):
+            err = io.StringIO()
+            with patch.object(client, "call", return_value=reply), patch("sys.stderr", err):
+                self.assertEqual(client.update_mode(0, {"cpu_temp": 85}), code)
+            self.assertEqual("Could not write x" in err.getvalue(), bool(code))
 
 
 class TestClientGameCommands(unittest.TestCase):

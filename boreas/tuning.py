@@ -288,8 +288,11 @@ class Tuner:
                     self.error = f"Could not apply CPU tuning: {e}"
         elif self.co_applied is not None:
             # removing an offset depends neither on the limits nor on the cached caps
+            held = self.co_applied
             if self._reset_co() and readback and self.co_supported():
                 self._read_back(0)
+                if self.co_refused:
+                    self.co_applied = held  # still on the CPU: the next Apply resets it again
         if self.co_refused and not self.error:
             self.error = CO_NOT_TAKEN
         self._save_held()

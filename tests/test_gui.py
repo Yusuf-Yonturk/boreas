@@ -305,19 +305,18 @@ class TestPanels(CardwireIsolation):
         self.assertFalse(f.sliders["ppt_pl1_spl"].isEnabled())
         self.assertIsNone(self._power_apply_data(f)["battery"])
 
-    def test_factory_clears_battery_limits(self):
+    def test_factory_curve_keeps_battery_limits(self):
         f = self._battery_power_panel(ac=False)
         f.same_as_ac.setChecked(False)
         f.sliders["ppt_pl1_spl"].slider.setValue(35)
+        before = self._power_apply_data(f)
         f._factory()
-        self.assertTrue(f.same_as_ac.isChecked())
-        self.assertFalse(f.sliders["ppt_pl1_spl"].isEnabled())
-        self.assertEqual(f.sliders["ppt_pl1_spl"].slider.value(), 120)
         self.assertTrue(f.unsaved)
         data = self._power_apply_data(f)
-        self.assertIsNone(data["battery"])
-        self.assertFalse(data["power_apply"])
-        self.assertEqual(data["ppt"], {"ppt_pl1_spl": 120})
+        self.assertFalse(f.same_as_ac.isChecked())
+        self.assertEqual(data["battery"]["ppt"], {"ppt_pl1_spl": 35})
+        for key in ("battery", "power_apply", "ppt", "nv"):
+            self.assertEqual(data[key], before[key], key)
 
     def test_battery_unset_attribute_shows_ac_without_overwriting_fallback(self):
         self.w.status["attrs"]["nv_temp_target"] = {"current": 87, "min": 75, "max": 87}
@@ -521,15 +520,143 @@ class TestPanels(CardwireIsolation):
         f._show_entry({"mode": {**entry, "ppt": {}}})
         self.assertEqual(spl.value(), 55)  # active mode: the current value
 
-    def test_factory_resets_power_too(self):
+    def test_factory_curve_changes_only_the_fans(self):
+        self.w.status.update(cpu_temp={"min": 75, "max": 96, "target": None, "state": "off"},
+                             cpu_governors=["default", "performance"], fan_curves=["cpu", "gpu"],
+                             fan_response={"supported": True, "default_up": 2, "default_down": 4})
         f = A.FansWindow(self.w)
-        f.mode_id = 1
-        f._show_entry({"mode": {"fans_apply": True, "power_apply": True,
-                                "ppt": {"ppt_pl1_spl": 90}, "nv": {}}})
+        f.mode_id = 0
+        curve = [30, 40, 50, 60, 70, 80, 90, 100, 100, 100, 100, 100, 100, 100, 100, 100]
+        factory = [30, 40, 50, 60, 70, 80, 90, 100, 1, 5, 10, 20, 30, 40, 50, 60]
+        entry = {"fans_apply": True, "power_apply": True, "ppt": {"ppt_pl1_spl": 90}, "nv": {},
+                 "cpu_temp": 85, "cpu_temp_floor_w": 45, "cpu_governor": "performance", "cpu_boost": "disabled",
+                 "fan_cpu": curve, "fan_gpu": curve, "hyst_up": 7, "hyst_down": 8}
+        f._show_entry({"mode": entry})
+        f.mode_command.setText("echo hi")
+        sent = []
+        self.w.call = lambda cmd, **kw: ({"curve": factory} if cmd == "default_curve"
+                                         else sent.append(kw["data"]) or {})
+        with patch("boreas.gui.fans.run_async", lambda fn, done: done(fn())), \
+                patch.object(self.w, "refresh", lambda *a: None):
+            f._apply()
+            f._factory()
+            self.assertEqual(f.mode_command.text(), "echo hi")
+            f._apply()
+        before, after = sent
+        self.assertEqual({k for k in before if before[k] != after[k]},
+                         {"fans_apply", "fan_cpu", "fan_gpu", "hyst_up", "hyst_down"})
+        self.assertFalse(after["fans_apply"])
+        self.assertEqual((after["fan_cpu"], after["fan_gpu"]), (factory, factory))
+        self.assertEqual((after["hyst_up"], after["hyst_down"]), (None, None))
+        self.assertEqual((after["cpu_temp"], after["cpu_temp_floor_w"], after["ppt"]), (85, 45, {"ppt_pl1_spl": 90}))
+
+    def _late_curve_page(self):
+        """A page whose requests wait in the returned list until the test answers them."""
+        self.w.status["fan_curves"] = ["cpu"]
+        f = A.FansWindow(self.w)
+        f.mode_id = 0
+        jobs = []
+        p = patch("boreas.gui.fans.run_async", lambda fn, done: jobs.append((fn, done)))
+        p.start()
+        self.addCleanup(p.stop)
+        p = patch.object(self.w, "refresh", lambda *a: None)
+        p.start()
+        self.addCleanup(p.stop)
+        self.w.call = lambda cmd, **kw: {"curve": list(range(16))} if cmd == "default_curve" else {}
+        f._show_entry({"mode": {"fans_apply": False, "power_apply": False, "ppt": {}, "nv": {}}})
+        return f, jobs
+
+    @staticmethod
+    def _answer(job):
+        fn, done = job
+        done(fn())
+
+    def test_apply_before_the_curve_arrived_does_not_stay_saved(self):
+        f, jobs = self._late_curve_page()
+        f.fans_apply.setChecked(True)
+        f._apply()
+        curve_job, apply_job = jobs
+        self._answer(apply_job)
+        self._answer(curve_job)  # now the page draws a curve the mode was saved without
+        self.assertTrue(f.unsaved)
+        self.assertEqual(f.result.text(), "Kaydedilmedi")
+        f._apply()
+        self._answer(jobs[-1])
+        self.assertFalse(f.unsaved)
+        self.assertEqual(f.result.text(), "Kaydedildi")
+
+    def test_opening_a_mode_without_a_curve_is_not_an_edit(self):
+        f, jobs = self._late_curve_page()
+        self._answer(jobs[0])
+        self.assertFalse(f.unsaved)
+
+    def test_late_factory_curve_does_not_replace_a_dragged_one(self):
+        f, jobs = self._late_curve_page()
+        f.editors["cpu"].curve = [50] * 16
+        f.editors["cpu"].changed.emit()
+        self._answer(jobs[0])
+        self.assertEqual(list(f.editors["cpu"].curve), [50] * 16)
+
+    def test_saved_without_the_fan_switch_a_late_curve_changes_nothing(self):
+        f, jobs = self._late_curve_page()
+        for on in (True, False):
+            f.fans_apply.setChecked(on)
+            f._apply()
+            self._answer(jobs[-1])
+        self._answer(jobs[0])
+        self.assertFalse(f.unsaved)
+
+    def test_failed_factory_curve_keeps_the_own_curve(self):
+        f, jobs = self._late_curve_page()
+        f._show_entry({"mode": {"fans_apply": True, "power_apply": False, "ppt": {}, "nv": {}, "fan_cpu": [50] * 16}})
         f._factory()
-        self.assertFalse(f.fans_apply.isChecked())
-        self.assertFalse(f.power_apply.isChecked())
-        self.assertEqual(f.sliders["ppt_pl1_spl"].slider.value(), 120)
+        jobs[-1][1](RuntimeError("timeout"))
+        self.assertIn("cpu", f.curve_ready)
+        self.assertEqual(list(f.editors["cpu"].curve), [50] * 16)
+
+    def _own_curve_page(self):
+        f, jobs = self._late_curve_page()
+        f._show_entry({"mode": {"fans_apply": True, "power_apply": False, "ppt": {}, "nv": {}, "fan_cpu": [50] * 16}})
+        jobs.clear()
+        return f, jobs
+
+    def test_the_second_factory_request_counts(self):
+        f, jobs = self._own_curve_page()
+        f._factory()
+        f._factory()
+        jobs[0][1](RuntimeError("timeout"))
+        self._answer(jobs[1])
+        self.assertEqual(list(f.editors["cpu"].curve), list(range(16)))
+        self.assertIn("cpu", f.curve_ready)
+
+    def test_two_failed_factory_requests_keep_the_own_curve(self):
+        f, jobs = self._own_curve_page()
+        f._factory()
+        f._factory()
+        for job in jobs:
+            job[1](RuntimeError("timeout"))
+        self.assertIn("cpu", f.curve_ready)
+        self.assertEqual(list(f.editors["cpu"].curve), [50] * 16)
+
+    def test_a_failed_factory_curve_after_apply_is_not_saved(self):
+        f, jobs = self._own_curve_page()
+        f._factory()
+        f.fans_apply.setChecked(True)
+        f._apply()
+        self._answer(jobs[1])
+        self.assertFalse(f.unsaved)
+        jobs[0][1](RuntimeError("timeout"))  # the page draws the own curve, the mode was stored without it
+        self.assertTrue(f.unsaved)
+        self.assertEqual(f.result.text(), "timeout")
+
+    def test_apply_shows_what_the_hardware_refused(self):
+        f, jobs = self._late_curve_page()
+        self.w.call = lambda cmd, **kw: {"mode": {}, "error": "Could not write the cpu fan curve: x"}
+        f._apply()
+        self._answer(jobs[-1])
+        self.assertNotEqual(f.result.text(), "Kaydedildi")
+        self.assertIn(": x", f.result.text())
+        self.assertFalse(f.result_icon.isVisibleTo(f))
 
     def test_power_card_layout(self):
         self.w.status.update(cpu_governors=["default", "powersave"], cpu_temp={"min": 75, "max": 96})
@@ -591,7 +718,7 @@ class TestPanels(CardwireIsolation):
             f._apply()
             f._show_entry({"mode": entry})
             f._factory()
-            self.assertEqual(f.cpu_temp.slider.value(), 96)
+            self.assertEqual(f.cpu_temp.slider.value(), 85)  # the fan button leaves the target alone
         self.assertEqual([d["cpu_temp"] for d in sent], [85, None])
 
     def test_power_profile_combo(self):
@@ -613,7 +740,8 @@ class TestPanels(CardwireIsolation):
             self.assertEqual(f.cpu_governor_cb.currentData(), "default")
             f._show_entry({"mode": entry})
             f._factory()
-            self.assertEqual(f.cpu_governor_cb.currentData(), "default")
+            self.assertEqual(f.cpu_governor_cb.currentData(), "performance")
+            f.cpu_governor_cb.setCurrentIndex(f.cpu_governor_cb.findData("default"))
             f._apply()
         self.assertEqual([d["cpu_governor"] for d in sent], ["performance", "default"])
 
@@ -637,7 +765,7 @@ class TestPanels(CardwireIsolation):
         self.assertEqual(boost.currentData(), "max")  # carried over as the strongest EPP
         f._show_entry({"mode": {**entry, "cpu_boost": "disabled", "cpu_governor": "performance"}})
         self.assertEqual((keys(), boost.currentData()), (["max", "disabled"], "disabled"))
-        f._factory()
+        f._show_entry({"mode": {**entry, "cpu_boost": "default"}})
         self.assertEqual((keys(), boost.currentData(), gov.currentData()), (full, "default", "default"))
 
     def test_info_icon_shows_its_tooltip_at_once(self):
@@ -698,7 +826,7 @@ class TestPanels(CardwireIsolation):
             f._apply()
             f._show_entry({"mode": entry})
             f._factory()
-            self.assertEqual(f.cpu_floor.slider.value(), 30)
+            self.assertEqual(f.cpu_floor.slider.value(), 45)  # the fan button leaves the floor alone
         self.assertEqual([d["cpu_temp_floor_w"] for d in sent], [45, None])
 
     def test_power_card_status_line(self):
@@ -961,6 +1089,20 @@ class TestTuningCard(CardwireIsolation):
             self.assertFalse(card.isVisibleTo(f.tab_pages["processor"]))
             self.assertNotIn("smu_limits", self.apply_data(f))
 
+    def test_hidden_controls_keep_the_stored_values(self):
+        # paused by the crash guard, or the CPU was not asked for its Curve Optimizer yet
+        stored = {"smu_limits": {"stapm_w": 70, "tdc_a": 90}, "co_all": -20}
+        co = {"supported": False, "min": -30, "max": 0, "applied": None, "readback": None}
+        limits = {k: v for k, v in self.LIMITS.items() if k != "tdc_a"}
+        for paused in ("paused", ""):
+            with self.subTest(paused=paused):
+                f, card = self.page(self.tuning(suspended=paused, co=co, limits=limits), stored)
+                self.assertFalse(card.co_box.isVisibleTo(card))
+                f.fans_apply.setChecked(True)  # any other edit
+                data = self.apply_data(f)
+                self.assertEqual(data["smu_limits"], stored["smu_limits"])
+                self.assertNotIn("co_all", data)  # not sent: the service keeps what it has
+
     def test_off_state_shows_only_the_enable_button_and_asks_first(self):
         f, card = self.page(self.tuning(enabled=False))
         self.assertTrue(card.isVisibleTo(f.tab_pages["processor"]))  # shown on its tab
@@ -1012,7 +1154,7 @@ class TestTuningCard(CardwireIsolation):
     def test_co_block_hidden_without_caps(self):
         f, card = self.page(self.tuning(co={"supported": False}))
         self.assertFalse(card.co_box.isVisibleTo(card))
-        self.assertIsNone(self.apply_data(f)["co_all"])
+        self.assertNotIn("co_all", self.apply_data(f))  # the stored offset stays
 
     def test_reset_sends_defaults_for_the_mode_on_the_page(self):
         f, card = self.page(self.tuning(), {"smu_limits": {"stapm_w": 70}, "co_all": -10})

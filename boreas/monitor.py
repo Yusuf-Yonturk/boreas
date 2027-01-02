@@ -12,6 +12,7 @@ nvidia-smi only runs when the state is "ok" (see Daemon.monitor_gpu_state).
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import math
 import os
@@ -29,6 +30,8 @@ GPU_EVERY_S = 2.0    # at most one nvidia-smi call per this time
 GPU_STALE_S = 5.0    # the first nvidia-smi sample after a longer pause is thrown away
 GPU_RETRY_S = 1.0    # after a thrown away sample, ask again this soon
 NVSMI_TIMEOUT = 3
+GPU_WAIT_S = 1.0     # a request waits this long for nvidia-smi, then answers without it
+NVSMI_STUCK_S = 2 * NVSMI_TIMEOUT + 1  # still running after both timeouts: it cannot be killed, nobody waits for it
 
 POWERCAP = "/sys/class/powercap"
 PROC_STAT = "/proc/stat"
@@ -189,6 +192,62 @@ def parse_nvsmi(line: str, fields: tuple) -> dict | None:
     }
 
 
+class SlowCall:
+    """Runs one slow call at a time in its own thread; whoever asks meanwhile joins the running one.
+
+    subprocess.run() waits without a limit for a killed process that hangs in the driver. Here only this
+    thread waits then: no lock and no client slot is held, and no second process is started."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.done: threading.Event | None = None
+        self.started = 0.0
+        self.held = 0
+
+    def run(self, fn, wait: float) -> bool:
+        """Start fn unless a call is still running. True when the call finished within wait seconds.
+        While held nothing is started or waited for."""
+        with self.lock:
+            if self.held:
+                return False
+            if self.done is None or self.done.is_set():
+                done = threading.Event()
+
+                def work():
+                    try:
+                        fn()
+                    finally:
+                        done.set()
+                threading.Thread(target=work, name="boreas-nvidia-smi", daemon=True).start()
+                self.done, self.started = done, time.monotonic()
+            done = self.done
+            left = self.started + NVSMI_STUCK_S - time.monotonic()
+        return done.wait(max(0.0, min(wait, left)))
+
+    @contextlib.contextmanager
+    def hold(self):
+        """No new call starts inside this block; one that already runs goes on (see join)."""
+        with self.lock:
+            self.held += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.held -= 1
+
+    def join(self, wait: float) -> None:
+        """Wait for a running call to end; not for a stuck one."""
+        with self.lock:
+            done, left = self.done, self.started + NVSMI_STUCK_S - time.monotonic()
+        if done is not None:
+            done.wait(max(0.0, min(wait, left)))
+
+    def stuck(self) -> bool:
+        with self.lock:
+            return (self.done is not None and not self.done.is_set()
+                    and time.monotonic() - self.started >= NVSMI_STUCK_S)
+
+
 class Sampler:
     def __init__(self, clock=time.monotonic, wall=time.time, sleep=time.sleep):
         self.clock, self.wall, self.sleep = clock, wall, sleep
@@ -204,6 +263,7 @@ class Sampler:
         self._discard_next = False   # the next good reading follows an error: thrown away too
         self._discarded = False      # the cached block is a thrown away reading (no values)
         self.fields = NVSMI_FIELDS
+        self.smi = SlowCall()
 
     # -- host side --
 
@@ -285,45 +345,60 @@ class Sampler:
                            capture_output=True, text=True, timeout=NVSMI_TIMEOUT)
         return r.stdout or "", r.stderr or "", r.returncode
 
-    def gpu(self, state: str, retry: bool = False) -> dict:
-        """The dGPU block for a state the service decided. nvidia-smi runs only in "ok".
+    def gpu(self, state: str, retry: bool = False, wait: float = GPU_WAIT_S) -> dict:
+        """The dGPU block for a state the service decided. nvidia-smi runs only in "ok", outside this thread:
+        a slow one never holds back the other readings of the sample.
         retry=True: a cached thrown away reading does not wait for GPU_RETRY_S (one-shot clients)."""
         with self.gpu_lock:
-            now = self.clock()
             if state != "ok":
                 self._was_ok = False
                 return gpu_block(state if state in GPU_STATES else "unknown")
-            if (self._gpu is not None and self._was_ok and 0 <= now - self._gpu_ts < GPU_EVERY_S
+            if (self._gpu is not None and self._was_ok and 0 <= self.clock() - self._gpu_ts < GPU_EVERY_S
                     and not (retry and self._discarded)):
                 return dict(self._gpu)
+        done = self.smi.run(self._refresh, wait)
+        with self.gpu_lock:
+            # not after a pause while it ran: that query began before the dGPU slept, the next one starts fresh
+            if self._was_ok and self._gpu is not None and (done or 0 <= self.clock() - self._last_smi < GPU_STALE_S):
+                return dict(self._gpu)
+        return gpu_block("error" if self.smi.stuck() else "ok")
+
+    def _refresh(self) -> None:
+        """One nvidia-smi reading into the cache (runs in the SlowCall thread, one at a time)."""
+        with self.gpu_lock:
+            now = self.clock()
             stale = not self._was_ok or self._discard_next or now - self._last_smi > GPU_STALE_S
+            if stale:
+                self._gpu = None  # too old to be shown while this query runs
             self._was_ok = True
-            self._discarded = False
-            try:
+        try:
+            out, err, rc = self._query()
+            if rc != 0 and self.fields is NVSMI_FIELDS and "not a valid field" in (out + err).lower():
+                self.fields = NVSMI_LEGACY  # an older driver: remembered for this service run
                 out, err, rc = self._query()
-                if rc != 0 and self.fields is NVSMI_FIELDS and "not a valid field" in (out + err).lower():
-                    self.fields = NVSMI_LEGACY  # an older driver: remembered for this service run
-                    out, err, rc = self._query()
-                lines = out.strip().splitlines()
-                values = parse_nvsmi(lines[0], self.fields) if rc == 0 and lines else None
-            except (OSError, subprocess.SubprocessError, ValueError):
-                values = None
+            lines = out.strip().splitlines()
+            values = parse_nvsmi(lines[0], self.fields) if rc == 0 and lines else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            values = None
+        with self.gpu_lock:
             self._last_smi = self.clock()
+            self._discarded = False
             if values is None:
-                block = gpu_block("error")
-                self._gpu, self._gpu_ts = block, now
+                # from now, not from the start: a query that timed out is not asked again at once
+                self._gpu, self._gpu_ts = gpu_block("error"), self._last_smi
                 self._discard_next = True  # errors come at transitions (wake, driver load)
-                return dict(block)
+                return
             self._discard_next = False
             if stale:
                 # The first reading after a wake, a pause or an error can be left over from long ago.
-                block = gpu_block("ok")
-                self._gpu, self._gpu_ts = block, now - GPU_EVERY_S + GPU_RETRY_S
+                self._gpu, self._gpu_ts = gpu_block("ok"), now - GPU_EVERY_S + GPU_RETRY_S
                 self._discarded = True
-                return dict(block)
-            block = gpu_block("ok", **values)
-            self._gpu, self._gpu_ts = block, now
-            return dict(block)
+                return
+            self._gpu, self._gpu_ts = gpu_block("ok", **values), now
+
+    @staticmethod
+    def _empty(block: dict) -> bool:
+        return block["state"] == "ok" and all(v is None for k, v in block.items() if k != "state")
 
     def sample(self, gpu_state: str, fresh: bool = False) -> dict:
         retry = False
@@ -331,11 +406,14 @@ class Sampler:
             if gpu_state == "ok":
                 # a one-shot client: the first nvidia-smi reading may be thrown away, so it is taken
                 # before the wait and asked again after it
-                self.gpu(gpu_state)
-                retry = self._discarded
+                retry = self._empty(self.gpu(gpu_state, wait=NVSMI_STUCK_S))
             self.settle(wait=retry)
         out = self.host()
-        block = self.gpu(gpu_state, retry=retry)
+        block = self.gpu(gpu_state, retry=retry, wait=NVSMI_STUCK_S if fresh else GPU_WAIT_S)
+        if retry and self._empty(block):
+            # it had joined a query from before a pause: only now was its own first reading thrown away
+            self.sleep(SETTLE_S)
+            block = self.gpu(gpu_state, retry=True, wait=NVSMI_STUCK_S)
         out["gpu_temp"] = block.pop("temp")
         out["gpu_w"] = block.pop("power_w")
         out["gpu"] = block
